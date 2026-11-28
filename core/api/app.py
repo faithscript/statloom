@@ -67,7 +67,7 @@ def create_app(deps: ApiDeps | None = None) -> FastAPI:
         response.headers["X-Request-ID"] = request.state.request_id
         access_log.info("%s %s %s %.1fms rid=%s", request.method, request.url.path,
                         response.status_code, (time.perf_counter() - start) * 1000,
-                        request.state.request_id)
+                        request.state.request_id, extra={"request_id": request.state.request_id})
         return response
 
     app.include_router(health.make_router(deps))

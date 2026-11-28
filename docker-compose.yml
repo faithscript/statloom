@@ -1,0 +1,98 @@
+# Local development stack: Postgres, a single-node Kafka (KRaft), topic setup, migrations, and the API.
+# Everything published to the host is bound to 127.0.0.1. Dev only: one broker, no TLS, no authentication (Q15).
+# Usage: cp .env.example .env, fill it in, then `docker compose up --build`.
+name: statloom
+
+x-api-image: &api-image
+  image: statloom-api:dev
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.api
+
+services:
+  postgres:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.9.1
+    # Two listeners so one broker works from both places: INTERNAL for other containers (kafka:9092),
+    # EXTERNAL for the host (127.0.0.1:9094 by default, NOT localhost: localhost resolves to ::1 first, Docker publishes only IPv4, and the refused IPv6 attempts slow every client down; KAFKA_HOST_PORT changes the host port and the advertised address together). Each advertises the address its clients can actually reach.
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:9094,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:${KAFKA_HOST_PORT:-9094}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"          # topics come from the kafka-init step, never from a typo
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1          # one broker: replication factor 1 (dev only)
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1  # the idempotent producer needs this internal topic
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    ports:
+      - "127.0.0.1:${KAFKA_HOST_PORT:-9094}:9094"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 10s
+
+  kafka-init:
+    <<: *api-image
+    command: ["python", "-m", "core.api.init_topic"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_JOBS_TOPIC: ${KAFKA_JOBS_TOPIC:-statloom.jobs}
+      KAFKA_JOBS_PARTITIONS: ${KAFKA_JOBS_PARTITIONS:-6}
+      KAFKA_REPLICATION_FACTOR: 1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: "no"
+
+  migrate:
+    <<: *api-image
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *api-image
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      STATLOOM_SECRET_KEY: ${STATLOOM_SECRET_KEY:?set STATLOOM_SECRET_KEY in .env}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_JOBS_TOPIC: ${KAFKA_JOBS_TOPIC:-statloom.jobs}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PUBLISH_TIMEOUT_SECONDS: ${PUBLISH_TIMEOUT_SECONDS:-5}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  pgdata:

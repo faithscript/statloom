@@ -1,0 +1,32 @@
+[project]
+name = "statloom"
+version = "0.1.0"
+description = "A distributed statistical-analysis platform."
+readme = "README.md"
+license = { file = "LICENSE" }
+# Verified: the full test suite passes on 3.12.9 from uv.lock, and the container runs 3.12.12.
+# Earlier development ran on 3.14, but that was before this lock file and was not re-run against it;
+# 3.11 has not been tested at all.
+requires-python = ">=3.12"
+dependencies = [
+    "sqlalchemy>=2",
+    "psycopg[binary]>=3",
+    "alembic",
+    "pydantic>=2",
+    "jinja2",
+    "numpy",
+    "scipy",
+    "cryptography",
+    "fastapi",
+    "uvicorn",
+    "confluent-kafka",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "httpx",
+]
+
+[tool.uv]
+package = false   # an application, not a library: the image copies core/ instead of installing a wheel

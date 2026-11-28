@@ -1,0 +1,22 @@
+# One image for the API and for the one-shot setup steps (migrations, topic setup): same code, different command.
+# Dependencies come from uv.lock exactly as locked (--frozen: no re-resolving). No dev dependencies.
+FROM python:3.12.12-slim AS build
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never
+RUN pip install --no-cache-dir uv==0.13.10
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+FROM python:3.12.12-slim
+RUN groupadd --system --gid 10001 statloom \
+ && useradd --system --uid 10001 --gid statloom --home-dir /app --shell /usr/sbin/nologin statloom
+COPY --from=build /opt/venv /opt/venv
+WORKDIR /app
+COPY alembic.ini ./
+COPY core ./core
+ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+USER statloom
+EXPOSE 8000
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=5 \
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+CMD ["uvicorn", "core.api.main:app_from_env", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

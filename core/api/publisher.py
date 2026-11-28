@@ -5,14 +5,16 @@ Navigation:
   PublishFailed  a publish that did not succeed (carries no payload)
 
 Only the job id travels: state lives in Postgres, never in the message. The Kafka
-implementation (KafkaJobPublisher) is not built yet; it needs the local Kafka from
-Component 7. Tests use the recording fake in tests/fakes.py.
+implementation is core/api/kafka_publisher.py (Component 7). Most API tests use the recording fake
+in tests/fakes.py.
 """
 from typing import Protocol
 
 
 class PublishFailed(Exception):
-    """The broker did not acknowledge the message. The job stays `queued` (see Q1)."""
+    """Delivery was NOT CONFIRMED. It does not prove the message was not stored: a lost acknowledgement
+    or a timeout can leave it in the broker, so callers must never assume a failed publish left no
+    message. The job stays `queued` (see Q1)."""
 
 
 class JobPublisher(Protocol):

@@ -1,0 +1,26 @@
+# Keep the build context small and free of anything private. The image gets only what Dockerfile.api COPYs
+# (pyproject.toml, uv.lock, alembic.ini, core/), but the whole context is still sent to the daemon, so
+# secrets and private notes are excluded here as well.
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.venv
+venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+v1
+review.md
+learning.md
+README.md
+LICENSE
+version.md
+tests
+scripts
+docker-compose.yml
+docker
+*.md

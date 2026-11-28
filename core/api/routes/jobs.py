@@ -87,7 +87,8 @@ def submit_job_route(body: JobSubmit, request: Request, response: Response,
                 deps.publisher.publish(str(job.id))
             except Exception as exc:  # noqa: BLE001  any publisher failure: the job is committed, answer the client
                 log.error("publish failed (%s); job stays queued rid=%s", type(exc).__name__,
-                          request.state.request_id)
+                          request.state.request_id,
+                          extra={"request_id": request.state.request_id, "job_id": str(job.id)})
     else:
         response.headers["Idempotent-Replayed"] = "true"
     response.headers["Location"] = f"/v1/jobs/{out.id}"
