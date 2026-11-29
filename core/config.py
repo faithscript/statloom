@@ -111,3 +111,131 @@ def load_settings() -> Settings:
     except SecretsConfigError as e:
         raise ConfigError(str(e)) from None     # that message names the variable, never the key
     return settings
+
+
+# --- Component 6: the worker -------------------------------------------------------------------
+@dataclass(frozen=True)
+class WorkerSettings:
+    """Worker timing and capacity. Every default is an initial estimate, not a measured optimum."""
+    lease_seconds: float = 60.0
+    heartbeat_seconds: float = 15.0
+    pg_connect_timeout_seconds: float = 5.0
+    pg_statement_timeout_seconds: float = 5.0          # heartbeat, probe, recovery reads
+    pg_outcome_statement_timeout_seconds: float = 10.0  # claim, outcome, reconcile writes
+    recovery_interval_seconds: float = 15.0
+    recovery_batch: int = 10
+    recovery_cycle_budget_seconds: float = 20.0
+    dispatch_interval_seconds: float = 10.0
+    dispatch_batch: int = 50
+    dispatch_cycle_budget_seconds: float = 15.0
+    first_announce_grace_seconds: float = 30.0
+    republish_after_seconds: float = 60.0
+    republish_cap_seconds: float = 900.0
+    retry_base_seconds: float = 10.0
+    retry_cap_seconds: float = 300.0
+    commit_budget_seconds: float = 10.0
+    reconcile_budget_seconds: float = 60.0
+    shutdown_grace_seconds: float = 30.0
+    release_budget_seconds: float = 15.0
+    cleanup_budget_seconds: float = 10.0
+    job_max_runtime_seconds: float = 3600.0
+    liveness_stall_seconds: float = 120.0
+    readiness_check_seconds: float = 10.0
+    health_port: int = 8081
+    query_timeout_seconds: float = 30.0
+    max_rows: int = 100_000
+
+    @property
+    def hard_exit_after_seconds(self) -> float:
+        """Shutdown begins; if the process is still alive this long after, it is ended (exit code 3)."""
+        return self.shutdown_grace_seconds + self.release_budget_seconds + self.cleanup_budget_seconds
+
+    def loop_bounds(self, publish_timeout_seconds: float) -> dict[str, float]:
+        """The longest interval between two stamps of each loop's liveness beacon, derived from the timeouts.
+
+        Every loop stamps its beacon before each database operation, around each back-off sleep (also inside
+        reconciliation loops) and in 1 s slices while idle, so a bound is ONE operation plus ONE back-off sleep, never a
+        whole reconciliation budget or an idle interval (review finding A3; the previous formula ignored reconciliation
+        and the idle wait). A transaction here has at most two statements (claim: UPDATE + read back; a reclaim at the
+        cap: two UPDATEs; an announcement: pick + mark), each bounded by the statement timeout."""
+        tx2 = self.pg_connect_timeout_seconds + 2 * self.pg_outcome_statement_timeout_seconds
+        read = self.pg_connect_timeout_seconds + self.pg_statement_timeout_seconds
+        nap = RECONCILE_BACKOFF_CAP_SECONDS
+        return {
+            "main": 1.0 + tx2 + nap,                         # one poll, one transaction, one back-off sleep
+            "keeper": self.heartbeat_seconds + read,         # one interval, one single-statement heartbeat
+            "dispatch": tx2 + publish_timeout_seconds,       # one pick-and-mark, one bounded publish
+            "recovery": tx2 + nap,
+            "probe": 2 * read + 1.0,
+        }
+
+
+RECONCILE_BACKOFF_CAP_SECONDS = 5.0     # must equal core.worker.reconcile.BACKOFF_CAP_SECONDS (a test checks)
+
+
+_WORKER_ENV = {   # field -> (variable, cast, low, high)
+    "lease_seconds": ("WORKER_LEASE_SECONDS", float, 3.0, 3600.0),
+    "heartbeat_seconds": ("WORKER_HEARTBEAT_SECONDS", float, 0.5, 1200.0),
+    "pg_connect_timeout_seconds": ("WORKER_PG_CONNECT_TIMEOUT_SECONDS", float, 0.5, 60.0),
+    "pg_statement_timeout_seconds": ("WORKER_PG_STATEMENT_TIMEOUT_SECONDS", float, 0.5, 60.0),
+    "pg_outcome_statement_timeout_seconds": ("WORKER_PG_OUTCOME_STATEMENT_TIMEOUT_SECONDS", float, 0.5, 120.0),
+    "recovery_interval_seconds": ("WORKER_RECOVERY_INTERVAL_SECONDS", float, 0.1, 3600.0),
+    "recovery_batch": ("WORKER_RECOVERY_BATCH", int, 1, 1000),
+    "recovery_cycle_budget_seconds": ("WORKER_RECOVERY_CYCLE_BUDGET_SECONDS", float, 1.0, 600.0),
+    "dispatch_interval_seconds": ("WORKER_DISPATCH_INTERVAL_SECONDS", float, 0.1, 3600.0),
+    "dispatch_batch": ("WORKER_DISPATCH_BATCH", int, 1, 10_000),
+    "dispatch_cycle_budget_seconds": ("WORKER_DISPATCH_CYCLE_BUDGET_SECONDS", float, 1.0, 600.0),
+    "first_announce_grace_seconds": ("WORKER_FIRST_ANNOUNCE_GRACE_SECONDS", float, 0.0, 3600.0),
+    "republish_after_seconds": ("WORKER_REPUBLISH_AFTER_SECONDS", float, 0.0, 86_400.0),
+    "republish_cap_seconds": ("WORKER_REPUBLISH_CAP_SECONDS", float, 0.0, 86_400.0),
+    "retry_base_seconds": ("WORKER_RETRY_BASE_SECONDS", float, 0.001, 3600.0),
+    "retry_cap_seconds": ("WORKER_RETRY_CAP_SECONDS", float, 0.001, 3600.0),
+    "commit_budget_seconds": ("WORKER_COMMIT_BUDGET_SECONDS", float, 0.5, 120.0),
+    "reconcile_budget_seconds": ("WORKER_RECONCILE_BUDGET_SECONDS", float, 0.5, 3600.0),
+    "shutdown_grace_seconds": ("WORKER_SHUTDOWN_GRACE_SECONDS", float, 0.0, 3600.0),
+    "release_budget_seconds": ("WORKER_RELEASE_BUDGET_SECONDS", float, 0.5, 300.0),
+    "cleanup_budget_seconds": ("WORKER_CLEANUP_BUDGET_SECONDS", float, 0.5, 300.0),
+    "job_max_runtime_seconds": ("WORKER_JOB_MAX_RUNTIME_SECONDS", float, 1.0, 604_800.0),
+    "liveness_stall_seconds": ("WORKER_LIVENESS_STALL_SECONDS", float, 1.0, 3600.0),
+    "readiness_check_seconds": ("WORKER_READINESS_CHECK_SECONDS", float, 0.1, 600.0),
+    "health_port": ("WORKER_HEALTH_PORT", int, 1, 65535),
+    "query_timeout_seconds": ("WORKER_QUERY_TIMEOUT_SECONDS", float, 0.1, 3600.0),
+    "max_rows": ("WORKER_MAX_ROWS", int, 1, 10_000_000),
+}
+
+
+def validate_worker_settings(w: WorkerSettings, publish_timeout_seconds: float = 5.0) -> WorkerSettings:
+    """The arithmetic that must hold for the worker's guarantees. Messages name settings, never values."""
+    if w.heartbeat_seconds > w.lease_seconds / 3:
+        raise ConfigError("WORKER_HEARTBEAT_SECONDS must be at most one third of WORKER_LEASE_SECONDS")
+    if w.pg_connect_timeout_seconds + w.pg_statement_timeout_seconds >= w.heartbeat_seconds:
+        raise ConfigError("WORKER_PG_CONNECT_TIMEOUT_SECONDS plus WORKER_PG_STATEMENT_TIMEOUT_SECONDS must be "
+                          "less than WORKER_HEARTBEAT_SECONDS (a heartbeat must finish before the next is due)")
+    if not 0 < w.retry_base_seconds <= w.retry_cap_seconds <= 3600:
+        raise ConfigError("WORKER_RETRY_BASE_SECONDS must be positive and at most WORKER_RETRY_CAP_SECONDS, "
+                          "which must be at most 3600")
+    if w.republish_after_seconds > w.republish_cap_seconds:
+        raise ConfigError("WORKER_REPUBLISH_AFTER_SECONDS must be at most WORKER_REPUBLISH_CAP_SECONDS")
+    worst = max(w.loop_bounds(publish_timeout_seconds).values())
+    if w.liveness_stall_seconds < 2 * worst:
+        raise ConfigError("WORKER_LIVENESS_STALL_SECONDS must be at least twice the longest loop iteration "
+                          "implied by the timeouts and budgets")
+    if w.job_max_runtime_seconds < w.lease_seconds:
+        raise ConfigError("WORKER_JOB_MAX_RUNTIME_SECONDS must be at least WORKER_LEASE_SECONDS")
+    if w.dispatch_cycle_budget_seconds < publish_timeout_seconds:
+        raise ConfigError("WORKER_DISPATCH_CYCLE_BUDGET_SECONDS must be at least PUBLISH_TIMEOUT_SECONDS")
+    return w
+
+
+def load_worker_settings(publish_timeout_seconds: float | None = None) -> WorkerSettings:
+    env = os.environ
+    defaults = WorkerSettings()
+    kwargs = {}
+    for fld, (var, cast, low, high) in _WORKER_ENV.items():
+        raw = env.get(var)
+        kwargs[fld] = getattr(defaults, fld) if raw is None else _number(var, raw.strip(), cast, low, high)
+    if "WORKER_RECONCILE_BUDGET_SECONDS" not in env:
+        kwargs["reconcile_budget_seconds"] = kwargs["lease_seconds"]       # documented default: the lease
+    if publish_timeout_seconds is None:
+        publish_timeout_seconds = load_kafka_settings().publish_timeout_seconds
+    return validate_worker_settings(WorkerSettings(**kwargs), publish_timeout_seconds)

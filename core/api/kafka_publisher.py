@@ -144,7 +144,8 @@ class KafkaJobPublisher:
 # -- topic setup ------------------------------------------------------------------------------
 def ensure_topic(bootstrap_servers: str, topic: str, partitions: int, replication_factor: int,
                  timeout: float = 15.0) -> None:
-    """Create the topic if it is missing; if it exists, verify it. Safe to run repeatedly.
+    """Create the topic if it is missing; if it exists, verify it. Safe to run repeatedly. After creating it, waits
+    (within `timeout`) for the new topic's metadata to propagate before verifying.
 
     Verified: partition count equals the configured count, the replication factor equals the configured
     one, cleanup.policy is `delete`, and min.insync.replicas does not exceed the replication factor.
@@ -161,7 +162,15 @@ def ensure_topic(bootstrap_servers: str, topic: str, partitions: int, replicatio
         except KafkaException as e:
             if e.args[0].code() != KafkaError.TOPIC_ALREADY_EXISTS:      # lost a creation race: fall through and verify
                 raise TopicConfigError(f"topic {topic!r} could not be created ({e.args[0].name()})") from None
-        meta = admin.list_topics(topic, timeout=timeout).topics.get(topic)
+        # A successful create can return before the new topic's metadata has propagated: a metadata read right after it
+        # said UNKNOWN_TOPIC_OR_PART in 22 of 150 measured creations, and the topic was always readable within 100 ms.
+        # Wait for it (bounded by the same timeout) instead of failing (found by the Component 6 stability runs).
+        deadline = time.monotonic() + timeout
+        while True:
+            meta = admin.list_topics(topic, timeout=timeout).topics.get(topic)
+            if (meta is not None and meta.error is None) or time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
     if meta is None or meta.error is not None:
         raise TopicConfigError(f"topic {topic!r} is not available")
     actual_partitions = len(meta.partitions)

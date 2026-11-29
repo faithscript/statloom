@@ -14,6 +14,8 @@ holds no matter which code writes:
     claimant requires a new attempt; a new attempt on a running job requires an expired lease.
   - `running` if and only if claimed_by and lease_expires_at are set; finished_at is set if and
     only if the status is terminal; `failed` has a failure code; `succeeded` has none.
+  - `available_at` (Component 6): a job is never claimed before it; it changes only when a failed job
+    is requeued, and then only to a value between now and one hour ahead.
   - A job is `succeeded` if and only if a result row exists (deferred constraint triggers, so the
     two writes are checked together at commit).
 attempt_count is the fencing token: every worker write compares it (see services/job_state.py).
@@ -22,7 +24,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text,
-                        UniqueConstraint, Uuid, text)
+                        UniqueConstraint, Uuid, func, text)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -53,6 +55,9 @@ class Job(UuidPk, TimestampMixin, Base):
         CheckConstraint("control_variant <> ''", name="control_variant_not_empty"),
         CheckConstraint("char_length(config_hash) = 64", name="config_hash_length"),
         Index("ix_job_status", "status"),
+        # Component 6 (migration 0004): the dispatcher's pick and recovery's find_expired.
+        Index("ix_job_queued_available", "available_at", "id", postgresql_where=text("status = 'queued'")),
+        Index("ix_job_running_lease", "lease_expires_at", "id", postgresql_where=text("status = 'running'")),
     )
 
     status: Mapped[str] = mapped_column(String, nullable=False, server_default=text("'queued'"))
@@ -78,3 +83,7 @@ class Job(UuidPk, TimestampMixin, Base):
     failure_message: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Earliest time the job may be claimed (a retry's backoff). Not pinned: it changes only on
+    # failed -> queued (migration 0004's job_available_at_guard).
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                   nullable=False)

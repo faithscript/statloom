@@ -6,7 +6,9 @@ Navigation:
   KAFKA_LIB_LOGGER    name of the logger the Kafka client library writes to
 
 What a line can contain: ts (UTC), level, logger, message, request_id and job_id (only if they
-match a boring shape), and exc_type (the exception's class name). Nothing else: no bodies, query
+match a boring shape), and exc_type (the exception's class name). Worker events (Component 6) may also carry
+worker (a host-pid-hex id), outcome / failure_code / reason (short lowercase tokens) and the integers attempt,
+duration_ms, partition, offset, delay_ms, generation. Nothing else: no bodies, query
 strings, headers, or exception text, and no stack traces.
 
 Free-form messages are controlled by who wrote them:
@@ -30,6 +32,12 @@ OWN_PREFIX = "statloom"
 KAFKA_LIB_LOGGER = "statloom.kafka.lib"
 _ID = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
 _ALLOWED_IDS = ("request_id", "job_id")
+# Component 6 worker events. Strings must be boring identifiers; numbers must be plain ints (not bool).
+_ALLOWED_WORKER_IDS = ("worker",)                                   # "{host}-{pid}-{hex}"
+_ALLOWED_TOKENS = ("outcome", "failure_code", "reason")             # short lowercase tokens
+_ALLOWED_INTS = ("attempt", "duration_ms", "partition", "offset", "delay_ms", "generation")
+_TOKEN = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
+_INT_LIMIT = 2 ** 62
 _MAX_MESSAGE = 500
 _THIRD_PARTY_FLOORS = {"sqlalchemy": logging.WARNING, "urllib3": logging.WARNING, "alembic": logging.WARNING,
                        "asyncio": logging.WARNING, "uvicorn.error": logging.INFO,
@@ -59,6 +67,18 @@ class JsonFormatter(logging.Formatter):
         for key in _ALLOWED_IDS:
             value = getattr(record, key, None)
             if isinstance(value, str) and _ID.match(value):
+                out[key] = value
+        for key in _ALLOWED_WORKER_IDS:
+            value = getattr(record, key, None)
+            if isinstance(value, str) and _ID.match(value):
+                out[key] = value
+        for key in _ALLOWED_TOKENS:
+            value = getattr(record, key, None)
+            if isinstance(value, str) and _TOKEN.match(value):
+                out[key] = value
+        for key in _ALLOWED_INTS:
+            value = getattr(record, key, None)
+            if isinstance(value, int) and not isinstance(value, bool) and -_INT_LIMIT < value < _INT_LIMIT:
                 out[key] = value
         if record.exc_info and record.exc_info[0] is not None:
             out["exc_type"] = record.exc_info[0].__name__

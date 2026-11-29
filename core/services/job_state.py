@@ -5,7 +5,9 @@ Navigation:
   reclaim_expired    take over a running job whose lease expired (or fail it at the retry cap)
   heartbeat          extend the lease
   fail_job           running -> failed
-  requeue            failed -> queued while attempts remain (a primitive; the policy is Component 6)
+  requeue            failed -> queued while attempts remain, claimable after a delay (the policy is Component 6)
+  extend_lease       the heartbeat as ONE statement (no re-read): the keeper's worst case is one connect + one statement
+  find_expired_at_cap  expired running jobs that are already at their attempt cap (recovery fails them without a slot)
   get_job, find_expired, find_stale_queued
 
 Concurrency model: every change is ONE `UPDATE ... WHERE <expected state>` (compare-and-set), so
@@ -53,7 +55,7 @@ def claim(session: Session, job_id: uuid.UUID, worker: str, lease_seconds: float
     rid = session.execute(text(
         "UPDATE job SET status='running', claimed_by=:w, attempt_count = attempt_count + 1, "
         "lease_expires_at = now() + make_interval(secs => :lease), started_at = COALESCE(started_at, now()) "
-        "WHERE id=:id AND status='queued' AND attempt_count < max_attempts RETURNING id"),
+        "WHERE id=:id AND status='queued' AND attempt_count < max_attempts AND available_at <= now() RETURNING id"),
         {"id": job_id, "w": worker, "lease": _positive(lease_seconds)}).scalar()
     return _load(session, job_id, rid)
 
@@ -94,6 +96,17 @@ def heartbeat(session: Session, job_id: uuid.UUID, worker: str, attempt: int, le
     return _load(session, job_id, rid)
 
 
+def extend_lease(session: Session, job_id: uuid.UUID, worker: str, attempt: int, lease_seconds: float) -> None:
+    """Same fence and effect as heartbeat(), as a single UPDATE (heartbeat() also re-reads the row). Raises StaleClaim
+    (or NotFound) on zero rows; only that failure path issues a second statement."""
+    rid = session.execute(text(
+        "UPDATE job SET lease_expires_at = now() + make_interval(secs => :lease) "
+        "WHERE id=:id AND status='running' AND claimed_by=:w AND attempt_count=:a RETURNING id"),
+        {"id": job_id, "w": worker, "a": attempt, "lease": _positive(lease_seconds)}).scalar()
+    if rid is None:
+        _stale_or_missing(session, job_id)
+
+
 def fail_job(session: Session, job_id: uuid.UUID, worker: str, attempt: int, code: str, message: str) -> Job:
     """`code` is a short lowercase identifier from the typed errors of Components 2-4; `message` is
     their value-free message (truncated to 500 characters)."""
@@ -109,13 +122,27 @@ def fail_job(session: Session, job_id: uuid.UUID, worker: str, attempt: int, cod
     return _load(session, job_id, rid)
 
 
-def requeue(session: Session, job_id: uuid.UUID) -> Job | None:
-    """failed -> queued while attempts remain. None if the job is not failed or has hit the cap.
-    Whether, when, and for which failures to call this is policy (Component 6, Q3)."""
+MAX_RETRY_DELAY_SECONDS = 3600.0   # the database refuses a retry scheduled more than an hour ahead
+
+
+def _delay(delay_seconds: float) -> float:
+    """A finite, non-boolean number of seconds in [0, MAX_RETRY_DELAY_SECONDS]."""
+    if isinstance(delay_seconds, bool) or not isinstance(delay_seconds, (int, float)):
+        raise ValueError("delay_seconds must be a number")
+    if not (0 <= delay_seconds <= MAX_RETRY_DELAY_SECONDS):       # False for nan, inf, negatives
+        raise ValueError(f"delay_seconds must be between 0 and {MAX_RETRY_DELAY_SECONDS:g}")
+    return float(delay_seconds)
+
+
+def requeue(session: Session, job_id: uuid.UUID, delay_seconds: float = 0) -> Job | None:
+    """failed -> queued while attempts remain; claimable again after `delay_seconds` (database clock).
+    None if the job is not failed or has hit the cap. Whether, when, and for which failures to call
+    this is policy (Component 6). The default 0 keeps the pre-Component-6 behaviour (retry at once)."""
     rid = session.execute(text(
-        "UPDATE job SET status='queued', claimed_by=NULL, lease_expires_at=NULL, finished_at=NULL "
+        "UPDATE job SET status='queued', claimed_by=NULL, lease_expires_at=NULL, finished_at=NULL, "
+        "available_at = now() + make_interval(secs => :d) "
         "WHERE id=:id AND status='failed' AND attempt_count < max_attempts RETURNING id"),
-        {"id": job_id}).scalar()
+        {"id": job_id, "d": _delay(delay_seconds)}).scalar()
     return _load(session, job_id, rid)
 
 
@@ -123,7 +150,15 @@ def find_expired(session: Session, limit: int = 100) -> list[uuid.UUID]:
     """Running jobs whose lease has expired (candidates for reclaim_expired). Read-only."""
     return list(session.scalars(
         select(Job.id).where(Job.status == "running", Job.lease_expires_at < text("now()"))
-        .order_by(Job.lease_expires_at).limit(limit)))
+        .order_by(Job.lease_expires_at, Job.id).limit(limit)))
+
+
+def find_expired_at_cap(session: Session, limit: int = 100) -> list[uuid.UUID]:
+    """Running jobs whose lease expired AND that have used every attempt: reclaim_expired fails them. Read-only."""
+    return list(session.scalars(
+        select(Job.id).where(Job.status == "running", Job.lease_expires_at < text("now()"),
+                             Job.attempt_count >= Job.max_attempts)
+        .order_by(Job.lease_expires_at, Job.id).limit(limit)))
 
 
 def find_stale_queued(session: Session, older_than_seconds: float, limit: int = 100) -> list[uuid.UUID]:
