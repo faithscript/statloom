@@ -1,0 +1,60 @@
+# One-shot schema migration (alembic upgrade head), run by scripts/k8s/deploy.sh BEFORE the API and the worker are
+# applied. deploy.sh renames it to migrate-<deploy id> for every deploy (amendment A5), so a Job that completed in an
+# earlier deploy can never be mistaken for this deploy's: it waits for the Job it just created, running the image it
+# is about to roll out. Idempotent: at head, alembic does nothing. Uses the API image (it carries alembic.ini).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  labels:
+    app.kubernetes.io/name: statloom
+    app.kubernetes.io/component: migrate
+    statloom.io/stage: setup
+spec:
+  backoffLimit: 1                  # one retry, then the Job fails and deploy.sh stops before the workloads
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 86400   # finished Jobs are garbage-collected after a day (deploy.sh also prunes old ones)
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: statloom
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: statloom-api:dev
+          imagePullPolicy: IfNotPresent
+          args: ["alembic", "upgrade", "head"]     # args, not command: the image's ENTRYPOINT (tini) stays PID 1
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: statloom-secrets
+                  key: DATABASE_URL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

@@ -1,0 +1,10 @@
+# DEVELOPMENT-ONLY backing services for the kind cluster: one Postgres and one single-node Kafka (KRaft). They are
+# here so the cluster is self-contained, NOT as a model for production: no replication, no backups, no TLS, no
+# authentication, local-path volumes on the one node (deleted with the cluster). A production deployment would use a
+# managed or operator-run database and a multi-broker Kafka (see v1/component7plan.md, B6) and drop this directory.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: statloom
+resources:
+  - postgres.yaml
+  - kafka.yaml

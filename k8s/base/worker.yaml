@@ -1,0 +1,107 @@
+# The worker (Component 6). Scale with `kubectl -n statloom scale deployment/worker --replicas=N`; each pod is a
+# member of consumer group statloom-workers (6 partitions: more than 6 replicas leaves the extra ones idle but ready).
+# No Service: nothing sends a worker traffic; the kubelet probes 8081 on the pod IP.
+#
+# terminationGracePeriodSeconds 75 (PB10): after SIGTERM the worker ends itself at most grace + release + cleanup =
+# 30 + 15 + 10 = 55 s later (its watchdog exits 3 at that deadline). A shorter period would let the kubelet's SIGKILL land
+# before the fenced release (at 30 s) or during cleanup (offset commits, leaving the group). The 20 s margin covers signal
+# delivery through tini, a late watchdog under the CPU limit, the last log flush and kubelet timing. Rule, enforced by a
+# test for every overlay: terminationGracePeriodSeconds >= hard exit (computed from the ConfigMap) + 15.
+#
+# Probes (PB11): liveness never depends on Postgres or Kafka, so an outage makes the worker NOT READY but never restarts
+# it; readiness needs fresh Postgres, Kafka and jobs-topic evidence and is false while draining. Rolling updates keep
+# every old pod until a new one is ready (maxUnavailable 0); each step rebalances the consumer group.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    app.kubernetes.io/name: statloom
+    app.kubernetes.io/component: worker
+    statloom.io/stage: app
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: statloom
+      app.kubernetes.io/component: worker
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: statloom
+        app.kubernetes.io/component: worker
+    spec:
+      automountServiceAccountToken: false     # the worker never calls the Kubernetes API
+      terminationGracePeriodSeconds: 75
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: statloom-worker:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: health
+              containerPort: 8081
+          envFrom:
+            - configMapRef:
+                name: statloom-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: statloom-secrets
+                  key: DATABASE_URL
+            - name: STATLOOM_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: statloom-secrets
+                  key: STATLOOM_SECRET_KEY
+          startupProbe:                     # interpreter start and imports; passes even with dependencies down
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:                    # a stalled loop or a runaway attempt; never an outage
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:                   # Postgres + schema, Kafka group, jobs topic, lease; false while draining
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          resources:                        # initial settings, not measurements (PB14, A7)
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

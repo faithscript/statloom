@@ -60,7 +60,10 @@ check "contains no development dependencies" bash -c "! docker run --rm --entryp
 check "carries no secret in its configuration" bash -c "! docker image inspect $IMAGE --format '{{json .Config.Env}}' | grep -q -e '$KEY' -e '$PGPASS'"
 
 echo "== start the stack"
-dc up -d
+# No worker (Phase B, PB7): this test checks the API's publishing in isolation, and its job's connection points at an
+# address that can never answer, so a worker would claim it, retry it and republish it ("1 message" would no longer hold).
+# Worker containers are tested separately (tests/deploy).
+dc up -d --scale worker=0
 ID="$($PYTHON scripts/smoke_client.py http://127.0.0.1:$API_PORT | tail -1)" && pass "register, submit (202), and replay through the running API" || fail "register, submit, replay through the running API"
 
 echo "== the id reached the real topic"

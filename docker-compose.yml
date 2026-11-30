@@ -94,5 +94,63 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # The worker (Component 6), packaged in Component 7 Phase B. Scale with `docker compose up --scale worker=N`.
+  # Deliberately NO container_name, NO ports and NO fixed hostname: each replica gets its own container name and
+  # hostname, so its worker identity ({hostname}-{pid}-{random}) is unique and N replicas can run side by side. Its
+  # health endpoint (:8081) is used by the image's HEALTHCHECK inside the container and is never published.
+  worker:
+    image: statloom-worker:dev
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.worker
+    environment:
+      - DATABASE_URL=postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      - STATLOOM_SECRET_KEY=${STATLOOM_SECRET_KEY:?set STATLOOM_SECRET_KEY in .env}
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - KAFKA_JOBS_TOPIC=${KAFKA_JOBS_TOPIC:-statloom.jobs}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - PUBLISH_TIMEOUT_SECONDS=${PUBLISH_TIMEOUT_SECONDS:-5}
+      # Optional overrides, one line per WORKER_* setting the worker reads (core/config.py _WORKER_ENV; a test keeps the
+      # two lists equal): a bare name passes the variable through only if it is set (in .env or the shell); otherwise it
+      # stays unset and the worker uses its own validated default. Never set one to "".
+      - WORKER_LEASE_SECONDS
+      - WORKER_HEARTBEAT_SECONDS
+      - WORKER_PG_CONNECT_TIMEOUT_SECONDS
+      - WORKER_PG_STATEMENT_TIMEOUT_SECONDS
+      - WORKER_PG_OUTCOME_STATEMENT_TIMEOUT_SECONDS
+      - WORKER_RECOVERY_INTERVAL_SECONDS
+      - WORKER_RECOVERY_BATCH
+      - WORKER_RECOVERY_CYCLE_BUDGET_SECONDS
+      - WORKER_DISPATCH_INTERVAL_SECONDS
+      - WORKER_DISPATCH_BATCH
+      - WORKER_DISPATCH_CYCLE_BUDGET_SECONDS
+      - WORKER_FIRST_ANNOUNCE_GRACE_SECONDS
+      - WORKER_REPUBLISH_AFTER_SECONDS
+      - WORKER_REPUBLISH_CAP_SECONDS
+      - WORKER_RETRY_BASE_SECONDS
+      - WORKER_RETRY_CAP_SECONDS
+      - WORKER_COMMIT_BUDGET_SECONDS
+      - WORKER_RECONCILE_BUDGET_SECONDS
+      - WORKER_SHUTDOWN_GRACE_SECONDS
+      - WORKER_RELEASE_BUDGET_SECONDS
+      - WORKER_CLEANUP_BUDGET_SECONDS
+      - WORKER_JOB_MAX_RUNTIME_SECONDS
+      - WORKER_LIVENESS_STALL_SECONDS
+      - WORKER_READINESS_CHECK_SECONDS
+      - WORKER_HEALTH_PORT
+      - WORKER_QUERY_TIMEOUT_SECONDS
+      - WORKER_MAX_ROWS
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # The worker ends itself at most grace + release + cleanup = 30 + 15 + 10 = 55 s after SIGTERM (its watchdog).
+    # Compose's default is 10 s, which would SIGKILL a draining worker before its fenced release. 75 s = 55 s + 20 s
+    # margin (signal delivery, a late watchdog under CPU contention, log flush, exit). If you raise any of the three
+    # budgets, raise this to at least their sum + 15 s (tests/invariants/test_infra.py checks the defaults).
+    stop_grace_period: 75s
+
 volumes:
   pgdata:

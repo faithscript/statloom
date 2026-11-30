@@ -18,7 +18,8 @@ from tests.conftest import KAFKA_TEST_HOST, _free_port, kafka_image
 
 
 class PrivateBroker:
-    def __init__(self) -> None:
+    def __init__(self, extra_env: dict | None = None) -> None:
+        self.extra_env = dict(extra_env or {})        # e.g. {"KAFKA_AUTO_CREATE_TOPICS_ENABLE": "true"} (Phase B, A4)
         self.port = _free_port()
         self.name = f"statloom-private-kafka-{uuid.uuid4().hex[:8]}"
         self.bootstrap = f"{KAFKA_TEST_HOST}:{self.port}"
@@ -35,6 +36,7 @@ class PrivateBroker:
             "KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR": "1", "KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR": "1",
             "KAFKA_TRANSACTION_STATE_LOG_MIN_ISR": "1", "KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS": "0",
         }
+        env.update(self.extra_env)
         cmd = ["docker", "run", "-d", "--name", self.name, "-p", f"127.0.0.1:{p}:{p}"]
         for k, v in env.items():
             cmd += ["-e", f"{k}={v}"]

@@ -1,0 +1,44 @@
+# The kind deployment the Kubernetes tests use: everything in ../kind, with the SHORT worker timings the Component 6
+# process tests use (tests/worker_procs.py, FAST) so leases expire and shutdown ladders finish in seconds. These values
+# pass the same WorkerSettings rules (a value that broke them would make the worker exit 1).
+# Their shutdown budget is 3 + 2 + 2 = 7 s, so the worker's grace period is 30 s (rule: >= hard exit + 15).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../kind
+configMapGenerator:
+  - name: statloom-config
+    behavior: merge
+    literals:
+      - PUBLISH_TIMEOUT_SECONDS=1
+      - WORKER_LEASE_SECONDS=6
+      - WORKER_HEARTBEAT_SECONDS=2
+      - WORKER_PG_CONNECT_TIMEOUT_SECONDS=0.5
+      - WORKER_PG_STATEMENT_TIMEOUT_SECONDS=0.5
+      - WORKER_PG_OUTCOME_STATEMENT_TIMEOUT_SECONDS=2
+      - WORKER_RECOVERY_INTERVAL_SECONDS=1
+      - WORKER_RECOVERY_CYCLE_BUDGET_SECONDS=2
+      - WORKER_DISPATCH_INTERVAL_SECONDS=1
+      - WORKER_DISPATCH_CYCLE_BUDGET_SECONDS=2
+      - WORKER_FIRST_ANNOUNCE_GRACE_SECONDS=2
+      - WORKER_REPUBLISH_AFTER_SECONDS=5
+      - WORKER_REPUBLISH_CAP_SECONDS=5
+      - WORKER_RETRY_BASE_SECONDS=0.5
+      - WORKER_RETRY_CAP_SECONDS=1
+      - WORKER_COMMIT_BUDGET_SECONDS=2
+      - WORKER_RECONCILE_BUDGET_SECONDS=6
+      - WORKER_SHUTDOWN_GRACE_SECONDS=3
+      - WORKER_RELEASE_BUDGET_SECONDS=2
+      - WORKER_CLEANUP_BUDGET_SECONDS=2
+      - WORKER_JOB_MAX_RUNTIME_SECONDS=600
+      - WORKER_LIVENESS_STALL_SECONDS=30
+      - WORKER_READINESS_CHECK_SECONDS=1
+      - WORKER_QUERY_TIMEOUT_SECONDS=10
+patches:
+  - target:
+      kind: Deployment
+      name: worker
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/terminationGracePeriodSeconds
+        value: 30

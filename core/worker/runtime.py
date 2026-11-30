@@ -41,16 +41,18 @@ import sys
 import threading
 import time
 
+from confluent_kafka.admin import AdminClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from core.api.kafka_publisher import KafkaJobPublisher
+from core.logging import KAFKA_LIB_LOGGER
 from core.connectors import create_connector
 from core.worker.consumer import CONSUMER_GROUP, JobConsumer
 from core.worker.dispatcher import Dispatcher
 from core.worker.evidence import Beacons, EvidenceBoard
 from core.worker.executor import AttemptExecutor, ExecutorStopped
-from core.worker.health import HealthState, probe_postgres, serve
+from core.worker.health import HealthState, probe_postgres, probe_topic, serve, topic_admin_config
 from core.worker.ids import new_worker_id
 from core.worker.outcomes import write_release
 from core.worker.pipeline import PipelineDeps, StepHooks
@@ -141,11 +143,14 @@ class Worker:
             self.recovery = Recovery(self.recovery_f, self.slot, s, self.worker, self._recovery_runner,
                                      beacon=lambda: self.beacons.stamp("recovery"), stop_event=self.shutdown_event,
                                      release=self._release_attempt)
+        # Readiness also needs the jobs topic to exist (Phase B, A4): a fresh metadata request from the probe thread,
+        # through a client used by nothing else, that must never ask the broker to auto-create the topic.
+        self.topic_admin = AdminClient(topic_admin_config(kafka.bootstrap_servers, logging.getLogger(KAFKA_LIB_LOGGER)))
         self.health = HealthState(s, self.beacons, self.evidence,
                                   started=lambda: self.consumer.state.value != "starting",
                                   draining=self.shutdown_event.is_set, fatal=lambda: self.consumer.fatal,
                                   attempt_started_at=lambda: self.executor.current_started_at,
-                                  attempt_lease_ok=self._lease_ok)
+                                  attempt_lease_ok=self._lease_ok, require_topic=True)
         self._health_server = None
         self._last_ready: tuple[bool, str] | None = None
 
@@ -231,6 +236,8 @@ class Worker:
 
     def _probe_once(self) -> None:
         probe_postgres(self.engines["probe"], self.evidence)
+        self.beacons.stamp("probe")
+        probe_topic(self.topic_admin, self.kafka.topic, self.kafka.publish_timeout_seconds, self.evidence)
 
     def _log_readiness(self) -> None:
         now = (self.health.readiness(), self.health.reason())

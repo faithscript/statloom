@@ -1,26 +1,29 @@
-# Keep the build context small and free of anything private. The image gets only what Dockerfile.api COPYs
-# (pyproject.toml, uv.lock, alembic.ini, core/), but the whole context is still sent to the daemon, so
-# secrets and private notes are excluded here as well.
-.env
-.env.*
-!.env.example
-.git
-.gitignore
-.venv
-venv
+# The build context is an ALLOWLIST (Component 7 Phase B, A3). Everything is excluded first, then only what the
+# Dockerfiles COPY is let back in. The whole context is sent to the Docker daemon (even files no COPY uses), so a
+# denylist leaks anything new that nobody thought to list: private notes, documentation backups, research archives,
+# local environment files, scratch output. With an allowlist, a new top-level file or folder (k8s/, ops/, .doc-backups/,
+# a scratch directory) stays out unless it is added here on purpose.
+# Verified by building a FROM-scratch image that copies the context and listing it (tests/deploy, test I7).
+*
+
+# What docker/Dockerfile.api and docker/Dockerfile.worker COPY:
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!core/
+
+# Inside what was let back in, still exclude anything private, local, or generated, at any depth.
 **/__pycache__
-**/*.pyc
-.pytest_cache
-.mypy_cache
-.ruff_cache
-v1
-review.md
-learning.md
-README.md
-LICENSE
-version.md
-tests
-scripts
-docker-compose.yml
-docker
-*.md
+**/*.py[cod]
+**/*.md
+**/.env
+**/.env.*
+**/.doc-backups
+**/v1
+**/research
+**/*.log
+**/*.tmp
+**/.DS_Store
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache

@@ -1,0 +1,19 @@
+# The local Kubernetes cluster for Component 7 Phase B: kind, one node, pinned. Development and testing only.
+# Created by scripts/k8s/up.sh (which checks the kind version and renders the name and host port), removed by
+# scripts/k8s/down.sh. Verified pins (official release notes, github.com/kubernetes-sigs/kind/releases/tag/v0.33.0):
+#   kind v0.33.0; node image kindest/node:v1.37.0 by digest (the release notes say the digest MUST be used).
+# One control-plane node that also runs the workloads. The API server listens on 127.0.0.1 only. The API's NodePort
+# (30080) is published on 127.0.0.1:${STATLOOM_API_HOST_PORT} (18080 by default) and nowhere else.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: ${STATLOOM_KIND_CLUSTER}
+networking:
+  apiServerAddress: "127.0.0.1"
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: ${STATLOOM_API_HOST_PORT}
+        listenAddress: "127.0.0.1"
+        protocol: TCP

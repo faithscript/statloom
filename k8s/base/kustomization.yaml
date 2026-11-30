@@ -1,0 +1,21 @@
+# What a real deployment would also have: the namespace, configuration, the two setup Jobs, the API and the worker.
+# No Postgres or Kafka here (development copies are in ../dev-backing). Secrets are NOT here: scripts/k8s/deploy.sh
+# creates `statloom-secrets` from generated values; secret.example.yaml shows its shape and is never applied.
+# Every object carries statloom.io/stage (config, setup, app) so deploy.sh can apply the stages in order.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: statloom
+resources:
+  - namespace.yaml
+  - migrate-job.yaml
+  - topic-job.yaml
+  - api.yaml
+  - worker.yaml
+configMapGenerator:
+  - name: statloom-config            # rendered as statloom-config-<hash>; references are rewritten to match
+    envs:
+      - config.env
+    options:
+      labels:
+        app.kubernetes.io/name: statloom
+        statloom.io/stage: config

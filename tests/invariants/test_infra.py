@@ -6,7 +6,13 @@ Navigation:
   dockerignore   private and local files excluded
   dependencies   uv.lock committed and in step with pyproject.toml; dev and runtime separated
   secrets        .env is git-ignored and only placeholders are committed
-Container build and run checks are in scripts/smoke.sh (they need a Docker daemon).
+  Phase B        (S1) the worker Dockerfile; (S2) the Compose worker service: scalable (no fixed name, ports or
+                 hostname), ordered after both setup steps, a stop grace >= its shutdown budget + 15 s, every WORKER_*
+                 setting passed through; (S4) the .dockerignore allowlist, evaluated with Docker's matching rules
+Container build and run checks are in scripts/smoke.sh and tests/deploy (they need a Docker daemon).
+Phase B changed three Phase A checks to the approved design (amendments A2, A3): the base image is pinned by digest
+through an ARG, the user is the numeric 10001 (Kubernetes can only verify runAsNonRoot for a numeric user), and
+.dockerignore is an allowlist, so exclusion is checked by evaluating the patterns, not by looking for literal lines.
 """
 import re
 import subprocess
@@ -18,17 +24,73 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent.parent
 COMPOSE = (ROOT / "docker-compose.yml").read_text()
 DOCKERFILE = (ROOT / "docker" / "Dockerfile.api").read_text()
+WORKER_DOCKERFILE = (ROOT / "docker" / "Dockerfile.worker").read_text()
 IGNORE = (ROOT / ".dockerignore").read_text().splitlines()
+OWN_IMAGES = {"statloom-api:dev", "statloom-worker:dev"}
+
+
+def from_images(dockerfile: str) -> list[str]:
+    """The images a Dockerfile builds FROM, with ${ARG} defaults resolved and stage names (FROM build) skipped."""
+    args = dict(re.findall(r"^ARG\s+(\w+)=(\S+)", dockerfile, re.M))
+    stages = set(re.findall(r"^FROM\s+\S+\s+AS\s+(\w+)", dockerfile, re.M | re.I))
+    out = []
+    for ref in re.findall(r"^FROM\s+(\S+)", dockerfile, re.M):
+        ref = re.sub(r"\$\{(\w+)\}", lambda m: args.get(m.group(1), m.group(0)), ref)
+        if ref not in stages:
+            out.append(ref)
+    return out
+
+
+def docker_excluded(path: str, lines: list[str] = IGNORE) -> bool:
+    """Docker's .dockerignore semantics: patterns in order, the LAST one that matches the path or one of its parent
+    directories decides; `!` re-includes; `**` matches any number of directories, `*` and `?` stay within one."""
+    excluded = False
+    for raw in lines:
+        pat = raw.strip()
+        if not pat or pat.startswith("#"):
+            continue
+        neg = pat.startswith("!")
+        pat = pat[1:] if neg else pat
+        pat = pat.strip("/")
+        rx = ""
+        i = 0
+        while i < len(pat):
+            if pat.startswith("**/", i):
+                rx += "(?:.*/)?"
+                i += 3
+            elif pat.startswith("**", i):
+                rx += ".*"
+                i += 2
+            elif pat[i] == "*":
+                rx += "[^/]*"
+                i += 1
+            elif pat[i] == "?":
+                rx += "[^/]"
+                i += 1
+            elif pat[i] == "[":
+                j = pat.index("]", i)
+                rx += pat[i:j + 1]
+                i = j + 1
+            else:
+                rx += re.escape(pat[i])
+                i += 1
+        parts = path.strip("/").split("/")
+        candidates = ["/".join(parts[:k]) for k in range(1, len(parts) + 1)]
+        if any(re.fullmatch(rx, c) for c in candidates):
+            excluded = not neg
+    return excluded
 
 
 def test_every_infrastructure_image_is_pinned_to_an_explicit_version():
-    images = re.findall(r"^\s*image:\s*(\S+)", COMPOSE, re.M) + re.findall(r"^FROM\s+(\S+)", DOCKERFILE, re.M)
+    images = re.findall(r"^\s*image:\s*(\S+)", COMPOSE, re.M) + from_images(DOCKERFILE) + from_images(WORKER_DOCKERFILE)
     assert images
     for image in images:
-        if image == "statloom-api:dev":
-            continue                                        # our own build
+        if image in OWN_IMAGES:
+            continue                                        # our own builds
         assert ":" in image and not image.endswith(":latest"), image
         assert re.search(r":\d", image), f"{image} is not pinned to a version"
+    for image in from_images(DOCKERFILE) + from_images(WORKER_DOCKERFILE):
+        assert re.search(r"@sha256:[0-9a-f]{64}$", image), f"{image}: base images are pinned by digest (Phase B, PB2)"
 
 
 def test_published_ports_are_bound_to_localhost_only():
@@ -82,7 +144,7 @@ def test_compose_holds_no_secret_values_inline():
 def test_the_dockerfile_installs_from_the_lock_file_without_dev_dependencies_and_runs_non_root():
     assert "uv sync --frozen --no-dev" in DOCKERFILE
     assert "uv lock" not in DOCKERFILE and "pip install -r" not in DOCKERFILE
-    assert re.search(r"^USER\s+statloom\s*$", DOCKERFILE, re.M)
+    assert "--uid 10001" in DOCKERFILE and re.search(r"^USER\s+10001:10001\s*$", DOCKERFILE, re.M)   # the statloom user
     assert "pytest" not in DOCKERFILE and "httpx" not in DOCKERFILE
     copies = re.findall(r"^COPY\s+(?!--from)(.+)$", DOCKERFILE, re.M)
     joined = " ".join(copies)
@@ -92,12 +154,12 @@ def test_the_dockerfile_installs_from_the_lock_file_without_dev_dependencies_and
 
 @pytest.mark.parametrize("entry", [".env", ".git", ".venv", "v1", "review.md", "learning.md", "tests"])
 def test_dockerignore_excludes_private_and_local_files(entry):
-    assert entry in IGNORE
+    assert docker_excluded(entry) and docker_excluded(f"{entry}/anything")
 
 
 def test_dockerignore_does_not_exclude_what_the_image_needs():
-    for needed in ("core", "alembic.ini", "pyproject.toml", "uv.lock"):
-        assert needed not in IGNORE
+    for needed in ("core", "core/api/main.py", "core/migrations/env.py", "alembic.ini", "pyproject.toml", "uv.lock"):
+        assert not docker_excluded(needed), needed
 
 
 def test_the_lock_file_is_committed_in_step_with_pyproject_and_dev_dependencies_are_separate():
@@ -119,3 +181,69 @@ def test_env_is_git_ignored_and_the_example_holds_only_placeholders():
     example = (ROOT / ".env.example").read_text()
     assert re.search(r"^STATLOOM_SECRET_KEY=\s*$", example, re.M)         # empty: no real key shipped
     assert "change-me" in example
+
+
+# --- Phase B (S1, S2, S4) ------------------------------------------------------------------------------------------------
+def test_s1_the_worker_dockerfile_mirrors_the_api_image_and_runs_under_tini():
+    w = WORKER_DOCKERFILE
+    assert "uv sync --frozen --no-dev --no-install-project" in w and "uv==0.13.10" in w
+    assert from_images(w) and set(from_images(w)) == set(from_images(DOCKERFILE)), "same pinned base as the API image"
+    assert "--uid 10001" in w and re.search(r"^USER\s+10001:10001\s*$", w, re.M)
+    assert re.search(r'^ENTRYPOINT \["/usr/local/bin/tini", "--"\]$', w, re.M), "tini is PID 1, exec form"
+    assert re.search(r'^CMD \["python", "-m", "core.worker.main"\]$', w, re.M), "exec form: no shell between tini and Python"
+    assert re.search(r"^STOPSIGNAL SIGTERM$", w, re.M) and re.search(r"^EXPOSE 8081$", w, re.M)
+    assert "8081/healthz" in w and "HEALTHCHECK" in w
+    copies = re.findall(r"^COPY\s+(?!--from)(.+)$", w, re.M)
+    assert copies == ["pyproject.toml uv.lock ./", "core ./core"], copies        # nothing else reaches the image
+    for d in (w, DOCKERFILE):                                                    # tini by version and per-arch SHA-256
+        assert "TINI_VERSION=v0.19.0" in d
+        assert re.search(r"TINI_SHA256_ARM64=[0-9a-f]{64}", d) and re.search(r"TINI_SHA256_AMD64=[0-9a-f]{64}", d)
+        assert "checksum mismatch" in d
+
+
+def _worker_service():
+    import yaml
+    return yaml.safe_load(COMPOSE)["services"]["worker"]
+
+
+def test_s2_the_compose_worker_can_scale_and_starts_after_both_setup_steps():
+    w = _worker_service()
+    for key in ("container_name", "ports", "hostname"):
+        assert key not in w, f"{key} on the worker would stop --scale worker=N or make identities collide"
+    assert w["depends_on"] == {"migrate": {"condition": "service_completed_successfully"},
+                               "kafka-init": {"condition": "service_completed_successfully"}}
+    assert w["build"]["dockerfile"] == "docker/Dockerfile.worker" and w["image"] == "statloom-worker:dev"
+
+
+def test_s2_the_compose_stop_grace_covers_the_workers_shutdown_budget():
+    from core.config import WorkerSettings
+    m = re.fullmatch(r"(\d+)s", str(_worker_service()["stop_grace_period"]))
+    assert m, "stop_grace_period must be set (Compose's default is 10 s)"
+    hard_exit = WorkerSettings().hard_exit_after_seconds                         # Compose passes no budget by default
+    assert int(m.group(1)) >= hard_exit + 15, (int(m.group(1)), hard_exit)
+
+
+def test_s2_every_worker_setting_is_passed_through_and_no_secret_is_inline():
+    from core.config import _WORKER_ENV
+    env = _worker_service()["environment"]
+    bare = {e for e in env if "=" not in e}
+    assert bare == {v[0] for v in _WORKER_ENV.values()}, "every WORKER_* setting, as a bare (pass-through) name"
+    for e in env:
+        if e.startswith(("DATABASE_URL=", "STATLOOM_SECRET_KEY=")):
+            assert "${" in e, e
+
+
+@pytest.mark.parametrize("path", [
+    ".doc-backups/20261129-140727/v1/component7plan.md", ".doc-backups/x/learning.md", "v1/research/component7b/a.txt",
+    "learning.md", "review.md", "README.md", "core/notes.md", "core/.env", "core/.env.local", ".env.local",
+    "core/__pycache__/x.cpython-312.pyc", "k8s/base/worker.yaml", "ops/job_queries.sql", "scripts/smoke.sh",
+    "docker/Dockerfile.worker", "tests/deploy/harness.py", "scratch/output.log", "core/debug.log", ".DS_Store",
+])
+def test_s4_the_allowlist_keeps_private_local_and_development_content_out_of_the_context(path):
+    assert docker_excluded(path), path
+
+
+def test_s4_the_allowlist_is_an_allowlist():
+    assert "*" in [line.strip() for line in IGNORE], "everything is excluded first"
+    assert not docker_excluded("core/worker/main.py") and not docker_excluded("uv.lock")
+    assert docker_excluded("some-new-top-level-folder/file.txt"), "anything new stays out unless allowed on purpose"

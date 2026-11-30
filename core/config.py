@@ -166,7 +166,7 @@ class WorkerSettings:
             "keeper": self.heartbeat_seconds + read,         # one interval, one single-statement heartbeat
             "dispatch": tx2 + publish_timeout_seconds,       # one pick-and-mark, one bounded publish
             "recovery": tx2 + nap,
-            "probe": 2 * read + 1.0,
+            "probe": 2 * read + 1.0 + publish_timeout_seconds,   # + the jobs-topic metadata request (Phase B, A4)
         }
 
 

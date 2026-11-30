@@ -12,16 +12,17 @@ Statloom separates this infrastructure from the analysis itself, allowing teams 
 
 ## Core Capabilities
 
-*Planned for V1 unless marked otherwise.*
+*Built unless marked otherwise; see [Development Status](#development-status) for what is verified and what is open.*
 
 - **Database extensibility:** a connector interface with PostgreSQL as the first provider and read-only access. Credentials are stored only as encrypted tokens (built).
 - **Metrics as code:** parameterized SQL templates written against the user's own schema. *Built:* template and parameter validation, rendering to bound parameters, and a content hash. Versions are stored immutably and numbered without gaps (built).
 - **Pluggable statistical engines:** custom Python engines behind a standard input/output contract, plus a reference engine for continuous and proportional metrics. *Built:* the contract, input and output validation, an engine registry, and the reference engine. Engine versions are stored immutably, with the same numbering (built).
 - **Persistence and job lifecycle:** jobs pin exact versions and parameters, are submitted idempotently, and move through a database-enforced state machine with leases and fencing so a stale worker cannot overwrite the current owner. *Built*, together with the workers that use it.
-- **Distributed execution:** jobs are delivered through Kafka and run by worker processes that claim them atomically in PostgreSQL, keep a lease alive with heartbeats, retry transient failures with jittered backoff, and recover jobs left behind by crashed or frozen workers. *Built (Component 6).* *Planned:* the worker image and the Kubernetes deployment (Component 7, Phase B).
+- **Distributed execution:** jobs are delivered through Kafka and run by worker processes that claim them atomically in PostgreSQL, keep a lease alive with heartbeats, retry transient failures with jittered backoff, and recover jobs left behind by crashed or frozen workers. *Built (Component 6).*
 - **Exactly-once persisted results:** at most one stored result and one final state per job, under duplicate messages, crashes, retries, and ambiguous database commits. The statistical computation itself can run more than once; see [Execution guarantees](#execution-guarantees).
 - **Job submission API:** a REST API to register connections, metrics, and engines, submit jobs, and fetch results, publishing job ids to Kafka. *Built:* the API (one error format, request limits and ids, health and readiness checks, a stateless metric-validation endpoint, registration, idempotent job submission, status and result endpoints) and the Kafka publisher. It stores and announces jobs; workers run them.
-- **Reproducible local infrastructure:** locked dependencies (`uv.lock`), a container image, and a Docker Compose stack with Postgres, Kafka (KRaft), topic setup, migrations, and the API, plus validated configuration and JSON logging. *Built (Component 7, Phase A).* The worker image, a Compose worker service, and Kubernetes manifests are planned.
+- **Reproducible local infrastructure:** locked dependencies (`uv.lock`), API and worker images (base pinned by digest, `tini` as PID 1, non-root), and a Docker Compose stack with Postgres, Kafka (KRaft), topic setup, migrations, the API and a scalable worker service (`--scale worker=N`), plus validated configuration and JSON logging.
+- **Local Kubernetes deployment:** a pinned kind cluster, Kustomize manifests (API, workers, setup Jobs, development Postgres and Kafka), an ordered deploy script, startup/liveness/readiness probes, resource requests and limits, a 75 s termination grace period derived from the worker's shutdown budget, and crash-recovery tests with real pods. *Implemented (Component 7, Phase B); verification mostly complete, one open failure (see below).*
 - **Traceable analysis:** every result traces back to the exact metric version, engine version, connection, and parameters that produced it.
 
 ## System Architecture
@@ -127,9 +128,9 @@ The database enforces every edge with triggers, including "never claimed before 
 | Statistics | NumPy, SciPy | Reference engine (Welch t-test, two-proportion z-test) |
 | Secrets | `cryptography` (Fernet) | Encrypted connection credentials, with key rotation |
 | Dependencies | `uv`, `pyproject.toml`, `uv.lock` | Locked, reproducible installs; runtime and dev groups separate |
-| Packaging | Docker, Docker Compose | One image runs the API and the migration and topic-setup steps; Compose runs the local stack (dev only) |
+| Packaging | Docker, Docker Compose, `tini` | An API image (also runs the migration and topic-setup steps) and a worker image; Compose runs the local stack (dev only) |
 | Logging | Python `logging` with a JSON formatter | One JSON object per line with allow-listed fields |
-| Orchestration | Kubernetes (local cluster) | Worker replicas and recovery (planned) |
+| Orchestration | Kubernetes (kind v0.33.0, local, one node), Kustomize | Worker replicas, probes, ordered deploys, recovery tests; no Helm |
 
 SQLAlchemy, psycopg, Alembic, Pydantic, Jinja2, NumPy, SciPy, `cryptography`, FastAPI, Uvicorn, `confluent-kafka` (producer and consumer), `uv`, Docker and Docker Compose, HTTPX (the API test client), and pytest are in use today. Kubernetes is planned. The worker adds no new dependency: its health endpoints use the Python standard library's HTTP server.
 
@@ -145,7 +146,7 @@ SQLAlchemy, psycopg, Alembic, Pydantic, Jinja2, NumPy, SciPy, `cryptography`, Fa
 | 4 | Statistical engine interface and reference engine | ✅ Built: contract, validation, registry, reference engine, and versioned storage |
 | 5 | REST API | ✅ Built: registration, connections, idempotent job submit, status and result, and stateless metric validation, tested against real PostgreSQL. It stores and announces jobs; workers (Component 6) run them |
 | 6 | Worker service | ✅ Built: Kafka consumer, atomic claims with leases, heartbeats and fencing, retries with backoff, expired-lease recovery, dual-write recovery (dispatcher), reconciliation of ambiguous commits, asynchronous offset commits, graceful shutdown, liveness and readiness. Tested with real PostgreSQL, real Kafka, and real worker processes |
-| 7 | Infrastructure (Docker, Kubernetes, logging) | 🚧 **Phase A built:** locked dependencies, API image, Docker Compose stack, real Kafka publisher, central configuration, JSON logging. **Phase B planned:** worker image, Compose worker service, Kubernetes manifests, pod-kill recovery demonstration |
+| 7 | Infrastructure (Docker, Kubernetes, logging) | 🚧 **Phase A built:** locked dependencies, API image, Docker Compose stack, real Kafka publisher, central configuration, JSON logging. **Phase B implemented, not declared complete:** worker image, Compose worker service, kind cluster and Kubernetes manifests, ordered deploys, probes, resources, operational queries, crash-recovery tests; one test fails under CPU contention (open) |
 | 8 | Reference implementation and demo | ⬜ Planned |
 
 ### Implemented so far
@@ -187,7 +188,20 @@ The API is covered by 63 invariant tests (39 for the foundation and validation e
 
 It is covered by 95 tests (31 configuration, 16 logging, 19 on the infrastructure files, 16 Kafka publisher against a real broker, 13 API wiring against real Postgres and Kafka) and a manual container smoke test (`scripts/smoke.sh`, 14 of 14 checks). Thirty deliberate breakages of the new code and files were each caught by a test. After a Kafka-test instability was traced to addressing the local broker as `localhost` (which can resolve to IPv6 first, which Docker does not publish), the broker is advertised and addressed as `127.0.0.1`; the Kafka and wiring tests then passed 10 of 10 consecutive sessions.
 
-**What Phase A does not include:** a worker image or Compose worker service, a Kubernetes deployment, and production-grade Kafka (the Compose stack is for development only: one broker, no TLS, no authentication). Known limitations: a publish holds a request thread for up to its deadline (not load-tested), the container checks are a manual script, and only Python 3.12 is verified.
+**Infrastructure (Component 7, Phase B): worker deployment.** *Implemented; verification mostly complete; not declared complete.*
+
+- **Images.** `docker/Dockerfile.worker` mirrors the API image: the same digest-pinned base, the locked install without dev dependencies, non-root UID 10001, only `core/` copied. Both images run `tini` as PID 1, so a `SIGTERM` arriving before the worker installs its handler is not ignored (with Python as PID 1 it was, in a measured experiment). `.dockerignore` is an allowlist: only `pyproject.toml`, `uv.lock`, `alembic.ini` and `core/` reach the build context.
+- **Compose.** A `worker` service with no fixed name, ports or hostname scales with `docker compose up --scale worker=N`; it waits for migrations and topic setup and gets a 75 s stop grace period (the worker ends itself at most 55 s after `SIGTERM`).
+- **Kubernetes (kind).** `k8s/` holds a pinned single-node kind cluster, base manifests (API Deployment and Service, worker Deployment, migration and topic Jobs, a content-hashed ConfigMap, an example Secret) and development-only Postgres and Kafka StatefulSets. `scripts/k8s/deploy.sh` applies configuration, backing services, the setup Jobs (named per deploy, so an earlier success can't count) and then the application, and stops if setup fails. Workers have startup and liveness probes on `/healthz` (never dependent on Postgres or Kafka) and readiness on `/readyz`, requests and limits (250m/1 CPU, 256Mi/768Mi), `terminationGracePeriodSeconds: 75` and a hardened security context.
+- **Readiness change in the worker.** Readiness now also requires the jobs topic to exist (a bounded metadata request that never auto-creates the topic). Without it, a worker stayed ready after its topic was deleted.
+- **Crash recovery.** Tests kill a worker's process with `SIGKILL` mid-job (not `kubectl delete --force`, which still delivers `SIGTERM`) and verify, from a test-only transition record, that the lease expired, a different worker identity reclaimed the job with a higher attempt number, and exactly one result was stored. A variant requires a different pod. This demonstrates recovery in these scenarios; it is not a universal guarantee, and the computation itself can run more than once.
+- **Operational queries.** `ops/job_queries.sql` holds nine read-only SQL queries (status counts, queued breakdown, retries, leases, expired leases, failures, completions, attempt distribution, result integrity), run with `scripts/ops_query.sh compose|k8s <name>`.
+
+**Verification (one machine, local only).** The default test suite: **993 passed, 38 skipped** in three consecutive runs (the 38 are the Docker and Kubernetes tests, skipped with a stated reason unless `STATLOOM_DEPLOY_TESTS` enables them). Image and Compose tests: **20 of 20 in five consecutive sessions**. Kubernetes tests: **18 of 18 in each of three rounds, each on a freshly created cluster**. 21 deliberate breakages of the new code and configuration were each caught by a test. These runs show the pieces coordinate correctly on one laptop; they are not performance or multi-machine measurements.
+
+**Open issue: recovery after a Kafka outage under CPU contention.** When the Kubernetes tests were run once with the node's CPUs deliberately saturated, one test failed: a job submitted while Kafka was down stayed `queued` for the full five minutes after Kafka returned, while a worker kept re-announcing it on Kafka. No job was claimed twice or given a wrong result; the job simply never ran within the test's deadline. The same test passed in all four runs without contention. The cause has not been established yet and is under investigation, so Phase B is not marked complete.
+
+**Other Phase B limitations.** If the jobs topic is deleted and recreated while workers run, they skip part of it until restarted. Deployment is single-node: node loss and network partitions are untested. Postgres and Kafka in Compose and in the cluster are for development only. Secrets reach containers as environment variables.
 
 ### The worker service (Component 6)
 
@@ -225,7 +239,7 @@ It is covered by 95 tests (31 configuration, 16 logging, 19 on the infrastructur
 
 **Limitations.** One job per worker process, so a long job blocks its partition (head-of-line blocking), and the partition count (default 6) caps the number of consuming workers. No latency or throughput figures are claimed; nothing was load-tested. A native extension that holds Python's GIL beyond the shutdown deadline can only be ended by the orchestrator's `SIGKILL`. Shutdowns and crashes consume attempts. Some behaviour is established by reasoning rather than tests (for example, that the broker's committed offset can move backwards after a retried commit, which causes only harmless redelivery), and a few relied-on Kafka client behaviours are measured properties of the pinned client version rather than documented contracts. The worker is not yet packaged as an image or deployed on Kubernetes.
 
-In total 919 tests pass: 14 database, 39 connector, 65 metric, 72 engine, 63 API, 104 persistence and security, 95 infrastructure (Component 7 Phase A), and 467 worker (Component 6, including 56 for migration 0004 and the announcement service).
+The default test suite has **993 tests passing and 38 skipped**: 14 database, 39 connector, 65 metric, 72 engine, 63 API, 104 persistence and security, 95 infrastructure (Component 7 Phase A), 467 worker (Component 6, including 56 for migration 0004 and the announcement service), and 74 added by Component 7 Phase B (manifest, infrastructure, operational-query and topic-readiness tests). The 38 skipped are the opt-in Docker and Kubernetes tests in `tests/deploy/`.
 
 ### Example: a parameterized metric
 
@@ -322,11 +336,12 @@ The tests set their own key and databases.
 
 ### Run the local stack (Docker Compose)
 
-The Compose file starts Postgres, a single-node Kafka (KRaft), a one-shot step that creates or verifies the jobs topic, a one-shot migration step, and the API, in that order. It is for development only: one broker, plaintext, no authentication, and every published port is bound to `127.0.0.1`.
+The Compose file starts Postgres, a single-node Kafka (KRaft), a one-shot step that creates or verifies the jobs topic, a one-shot migration step, then the API and a worker, in that order. It is for development only: one broker, plaintext, no authentication, and every published port is bound to `127.0.0.1`.
 
 ```bash
 cp .env.example .env     # then set POSTGRES_PASSWORD and STATLOOM_SECRET_KEY in .env (see the comments in it)
 docker compose up --build
+docker compose up -d --scale worker=3   # three workers, sharing the topic's 6 partitions
 curl -s localhost:8000/readyz      # 200 once migrations have run
 docker compose down                # stops the stack; the database volume is kept
 ```
@@ -347,7 +362,7 @@ Configuration is read from the environment and validated at startup (a bad value
 
 `scripts/smoke.sh` builds the image and runs a throwaway copy of the stack on other ports (18000, 19094, 15433), submits a job through it, and checks the result (it needs Docker and `openssl`; run it as `PYTHON=.venv/bin/python scripts/smoke.sh` to include the host-listener check).
 
-**What the stack does and doesn't do:** it accepts and stores jobs and publishes their ids to Kafka. It does not yet include a worker service (that is Component 7 Phase B), so on its own the stack runs no jobs. A worker is started separately, as below.
+**What the stack does:** it accepts and stores jobs, publishes their ids to Kafka, and runs them in the worker service. The worker's timings can be overridden in `.env` with any `WORKER_*` setting. `scripts/smoke.sh` starts its stack with `--scale worker=0` because it checks the API's publishing in isolation.
 
 ### Run a worker
 
@@ -395,6 +410,21 @@ In this mode `/readyz` returns 503 because there is no database, and the registr
 ```bash
 .venv/bin/python -m uvicorn core.api.main:app_from_env --factory --no-access-log
 ```
+
+### Deploy to a local Kubernetes cluster (kind)
+
+Needs Docker, `kubectl` and kind **v0.33.0** (the cluster definition is pinned to it; `up.sh` refuses other versions).
+
+```bash
+scripts/k8s/up.sh                         # one-node cluster "statloom"; the API will be on 127.0.0.1:18080
+scripts/k8s/deploy.sh kind                # build, load images, then config -> Postgres/Kafka -> setup Jobs -> API + workers
+curl -s 127.0.0.1:18080/readyz
+kubectl -n statloom scale deployment/worker --replicas=3   # a later deploy resets replicas to the manifest
+scripts/ops_query.sh k8s status_counts    # read-only operational queries (ops/job_queries.sql)
+scripts/k8s/down.sh                       # deletes the cluster and all its data
+```
+
+`deploy.sh` generates the Secret (database password and encryption key) the first time and never prints it; Postgres and Kafka in the cluster are for development only. The overlay `kind-test` uses short worker timings for the tests. To run the deployment tests: `STATLOOM_DEPLOY_TESTS=image,compose,k8s .venv/bin/python -m pytest tests/deploy -rs` (they take tens of minutes and create their own projects and clusters).
 
 ## Roadmap
 

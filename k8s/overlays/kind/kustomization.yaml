@@ -1,0 +1,22 @@
+# The local kind deployment with DEFAULT worker timings: base + the development-only Postgres and Kafka.
+# Images are built locally and loaded into the node with `kind load docker-image` (scripts/k8s/deploy.sh, which also
+# sets the per-build tag); imagePullPolicy Never makes an image that was not loaded fail loudly (ErrImageNeverPull)
+# instead of being pulled from a registry.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ../../dev-backing
+patches:
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  - target:
+      kind: Job
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never

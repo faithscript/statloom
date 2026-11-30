@@ -1,0 +1,56 @@
+# One-shot jobs-topic setup (core.api.init_topic -> ensure_topic): creates the topic with the configured partition count
+# and replication factor, or verifies an existing one and FAILS on an incompatible one. Run by deploy.sh before the API
+# and the worker, renamed to topic-init-<deploy id> per deploy (amendment A5). Idempotent.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: topic-init
+  labels:
+    app.kubernetes.io/name: statloom
+    app.kubernetes.io/component: topic-init
+    statloom.io/stage: setup
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: statloom
+        app.kubernetes.io/component: topic-init
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: topic-init
+          image: statloom-api:dev
+          imagePullPolicy: IfNotPresent
+          args: ["python", "-m", "core.api.init_topic"]
+          envFrom:
+            - configMapRef:
+                name: statloom-config
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

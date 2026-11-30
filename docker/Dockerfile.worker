@@ -1,0 +1,58 @@
+# The worker image (Component 7 Phase B). Mirrors Dockerfile.api: the same pinned base, the same locked dependency
+# install (uv.lock, --frozen, no dev group), the same non-root user. It differs only in what it runs and serves:
+# `python -m core.worker.main`, health on 8081, and no alembic.ini (the worker reads its migration heads from core/).
+#
+# PID 1 is tini, not Python (Phase B, PB3/A2). A process that is PID 1 in its namespace ignores every signal it has no
+# handler for, so a SIGTERM arriving before the worker installs its handler (interpreter start-up, imports, building
+# the engines and the Kafka client) would be dropped and the container would sit until the orchestrator's SIGKILL.
+# tini forwards SIGTERM/SIGINT to the worker, reaps any child, and exits with the worker's exit code (0/1/2/3 kept;
+# 128+n if the worker itself died of signal n).
+#
+# Reproducibility (PB2): base image pinned by digest, tini by version and SHA-256, uv by version, dependencies by
+# uv.lock. Rebuilds resolve to the same inputs; layers are not promised to be bit-identical.
+ARG PYTHON_IMAGE=python:3.12.12-slim@sha256:f3fa41d74a768c2fce8016b98c191ae8c1bacd8f1152870a3f9f87d350920b7c
+
+FROM ${PYTHON_IMAGE} AS tini
+ARG TARGETARCH
+ARG TINI_VERSION=v0.19.0
+# Checksums from the release's own tini-static-<arch>.sha256sum files (github.com/krallin/tini, v0.19.0).
+ARG TINI_SHA256_AMD64=c5b0666b4cb676901f90dfcb37106783c5fe2077b04590973b885950611b30ee
+ARG TINI_SHA256_ARM64=eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9
+RUN python - <<'EOF'
+import hashlib, os, sys, urllib.request
+arch = os.environ["TARGETARCH"]
+want = {"amd64": os.environ["TINI_SHA256_AMD64"], "arm64": os.environ["TINI_SHA256_ARM64"]}.get(arch)
+if want is None:
+    sys.exit(f"no pinned tini checksum for architecture {arch!r}")
+url = f"https://github.com/krallin/tini/releases/download/{os.environ['TINI_VERSION']}/tini-static-{arch}"
+data = urllib.request.urlopen(url, timeout=60).read()
+got = hashlib.sha256(data).hexdigest()
+if got != want:
+    sys.exit(f"tini checksum mismatch for {arch}: got {got}, want {want}")
+with open("/tini", "wb") as f:
+    f.write(data)
+os.chmod("/tini", 0o755)
+EOF
+
+FROM ${PYTHON_IMAGE} AS build
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never
+RUN pip install --no-cache-dir uv==0.13.10
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+FROM ${PYTHON_IMAGE}
+RUN groupadd --system --gid 10001 statloom \
+ && useradd --system --uid 10001 --gid statloom --home-dir /app --shell /usr/sbin/nologin statloom
+COPY --from=tini /tini /usr/local/bin/tini
+COPY --from=build /opt/venv /opt/venv
+WORKDIR /app
+COPY core ./core
+ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+EXPOSE 8081
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=3 \
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=2)"]
+ENTRYPOINT ["/usr/local/bin/tini", "--"]
+CMD ["python", "-m", "core.worker.main"]
