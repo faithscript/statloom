@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 
-from core.config import ConfigError, Settings, load_kafka_settings, load_settings
+from core.config import ConfigError, load_kafka_settings, load_settings
 
 PASSWORD = "SUPERSECRETPW-123"
 GOOD_URL = f"postgresql+psycopg://statloom:{PASSWORD}@db.internal:5432/statloom"

@@ -16,11 +16,11 @@ use their own messages, which name the rule and the field and never a value (the
 import random
 from dataclasses import dataclass
 
-from core.connectors.errors import (AuthenticationFailed, ConfigInvalid, ConnectionFailed, ConnectorError, QueryRejected,
+from core.connectors.errors import (AuthenticationFailed, ConfigInvalid, ConnectionFailed, QueryRejected,
                                     QueryTimeout, ResultTooLarge, UnknownConnectorType)
-from core.engines.errors import (DegenerateData, EngineCrashed, EngineDeclarationInvalid, EngineError, EngineMismatch,
+from core.engines.errors import (DegenerateData, EngineCrashed, EngineDeclarationInvalid, EngineMismatch,
                                  InputInvalid, InsufficientData, OutputInvalid, UnknownEngine)
-from core.metrics.errors import MetricError, OutputContractViolation, ParameterInvalid, TemplateInvalid
+from core.metrics.errors import OutputContractViolation, ParameterInvalid, TemplateInvalid
 from core.security import SecretsConfigError
 from core.security.secrets import SecretDecryptionError
 

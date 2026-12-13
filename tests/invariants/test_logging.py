@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
-from core.api import ApiDeps, create_app
+from core.api import create_app
 from core.logging import KAFKA_LIB_LOGGER, JsonFormatter, configure_logging
 
 SECRET = "hunter2-canary"

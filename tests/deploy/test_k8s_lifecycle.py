@@ -20,8 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.deploy.harness import ROOT, KindEnv, docker_available, free_port, run
-from tests.deploy.test_k8s import TARGET_HOST, prepare, wait_status
-from tests.worker_procs import wait_for
+from tests.deploy.test_k8s import prepare, wait_status
 
 pytestmark = pytest.mark.deploy_k8s
 

@@ -9,12 +9,9 @@ Navigation:
   startup            bad configuration exits 1 naming the variable; an unreachable Postgres or a schema behind the code
                      leaves a LIVE, not-ready worker that does not subscribe; it exits 0 on SIGTERM
 """
-import re
-import threading
 import time
 import urllib.request
 import uuid
-from dataclasses import replace
 
 import pytest
 from sqlalchemy.engine import make_url

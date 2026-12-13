@@ -16,11 +16,10 @@ import json
 import threading
 import time
 import uuid
-from contextlib import contextmanager
 
 import pytest
 from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
@@ -37,7 +36,7 @@ from tests.invariants.test_job_retry_schema import fail_it
 from tests.invariants.test_jobs import factory, secret_key  # noqa: F401  (fixtures)
 from tests.invariants.test_worker_pipeline import Counting, Hooks, row
 from tests.pg_fault_proxy import PgFaultProxy
-from tests.worker_support import World, build_world, seed_obs
+from tests.worker_support import build_world, seed_obs
 
 
 @pytest.fixture
@@ -200,7 +199,7 @@ def test_while_one_job_runs_the_next_message_on_the_partition_is_not_claimed(kaf
     hooks = Hooks(after_compute=lambda att: (held.set(), gate.wait(60)) if att.job_id == first else None)
     g = group()
     produce(kafka_bootstrap, topic, [first, second])
-    with Running(kafka_bootstrap, topic, g, factory, hooks=hooks) as w:
+    with Running(kafka_bootstrap, topic, g, factory, hooks=hooks):
         wait_for(held.is_set, "the first job to be held")
         time.sleep(2.0)                                                         # the second message has had every chance
         assert row(factory, second).status == "queued" and row(factory, second).attempt_count == 0

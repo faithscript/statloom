@@ -19,7 +19,6 @@ import time
 import uuid
 
 import pytest
-from confluent_kafka import KafkaException
 from confluent_kafka.admin import AdminClient, NewTopic
 
 from core.api.kafka_publisher import KafkaJobPublisher, TopicConfigError, ensure_topic

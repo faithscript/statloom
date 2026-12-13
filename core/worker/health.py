@@ -64,7 +64,6 @@ class HealthState:
         return True
 
     def readiness(self) -> bool:
-        s = self._s
         if not self._started() or self._fatal() or self._draining():
             return False
         if not self._evidence.fresh_ok("postgres", self._probe_max_age()):

@@ -23,7 +23,6 @@ Navigation:
   K1  a lease keeper that outlives its attempt keeps the database pools from being disposed until it has ended
 """
 import io
-import json
 import threading
 import time
 import uuid
@@ -41,8 +40,8 @@ from core.db.session import session_scope
 from core.logging import configure_logging
 from core.services.job_state import claim
 from core.worker.consumer import JobConsumer, State
-from core.worker.pipeline import AttemptResult, PipelineDeps, Result, run_attempt
-from core.worker.reconcile import ClaimKind, claim_reconciled, observe_job
+from core.worker.pipeline import PipelineDeps, Result, run_attempt
+from core.worker.reconcile import ClaimKind, claim_reconciled
 from core.worker.recovery import Recovery
 from core.worker.runtime import Worker
 from core.worker.slot import WorkSlot

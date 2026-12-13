@@ -14,7 +14,6 @@ Navigation:
   independence             core/models and core/db never import core/services
 """
 import ast
-import json
 from pathlib import Path
 
 import pytest

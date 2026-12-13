@@ -29,7 +29,7 @@ from core.api.routes import jobs as jobs_routes
 from core.config import ConfigError
 from core.db.session import get_engine, get_session_factory
 from tests.conftest import read_topic
-from tests.invariants.test_api_phase_b import job_count, register, submit
+from tests.invariants.test_api_phase_b import register, submit
 
 PASSWORD = "SUPERSECRETPW-wiring"
 

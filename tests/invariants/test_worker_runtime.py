@@ -13,7 +13,6 @@ import uuid
 from dataclasses import replace
 
 import pytest
-from sqlalchemy import text
 
 from core.api.kafka_publisher import ensure_topic
 from core.config import KafkaSettings, load_worker_settings
@@ -113,7 +112,7 @@ def test_the_watchdog_ends_the_process_when_the_shutdown_sequence_itself_hangs(d
 def test_a_publisher_that_never_answers_does_not_stop_lease_recovery(db_url, kafka_bootstrap, topic, settings, factory, user_db):
     seed_obs(user_db)
     world = build_world(factory, user_db)
-    announce_me = [world.submit(), world.submit()]                      # two announce candidates: one blocks the dispatcher, one waits
+    world.submit(), world.submit()                        # two announce candidates: one blocks the dispatcher, one waits
     pub = Publisher(block_publish=True)
     w = Worker(database_url=db_url, kafka=KafkaSettings(bootstrap_servers=kafka_bootstrap, topic=topic, partitions=2),
                settings=settings, group_id=f"g.{uuid.uuid4().hex[:6]}", install_signals=False, enable_dispatcher=True,

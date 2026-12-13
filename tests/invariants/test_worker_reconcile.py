@@ -18,13 +18,12 @@ import time
 
 import psycopg.errors as pge
 import pytest
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from core.db.session import get_engine, session_scope
-from core.models import Job
 from core.services.errors import StaleClaim
 from core.services.job_state import claim, reclaim_expired
 from core.worker.outcomes import write_complete, write_fail, write_release
@@ -398,7 +397,7 @@ def test_classification_after_a_write_covers_every_durable_state(rig):
     later = replace(observe_job(factory, jid), attempt_count=a + 1)
     assert later.status == "running" and later.claimed_by == "w1"
     assert classify_after_write(later, "w1", a) is Resolution.SUPERSEDED, "an older attempt's write is over once a later attempt runs"
-    with session_scope(factory) as s:
+    with session_scope(factory):
         write_complete(factory, jid, "w1", a, OUTPUT)
     assert cls() is Resolution.SUCCEEDED
 

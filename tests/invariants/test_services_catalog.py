@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy import func, select
 
 from core.db.session import get_engine, get_session_factory, session_scope
-from core.engines import (CONTRACT_VERSION, EngineDeclarationInvalid, UnknownEngine, run_engine)
+from core.engines import (CONTRACT_VERSION, UnknownEngine, run_engine)
 from core.engines import registry as engine_registry
 from core.metrics import MetricType, ParamSpec, ParamType, TemplateInvalid, render
 from core.models import EngineVersion, Metric, MetricVersion

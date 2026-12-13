@@ -28,7 +28,7 @@ from scipy import stats
 from core.engines import (CONTRACT_VERSION, DegenerateData, EngineCrashed,
                           EngineDeclarationInvalid, EngineMismatch, InputInvalid,
                           InsufficientData, OutputInvalid, PinnedEngine, UnknownEngine,
-                          build_input, check_output, create_engine, register, registered_names,
+                          build_input, create_engine, register, registered_names,
                           run_engine, to_json)
 from core.engines import registry as engine_registry
 from core.engines.contract import EngineOutput

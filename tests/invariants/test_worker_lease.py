@@ -9,7 +9,6 @@ Navigation:
                     outcome offer is accepted until a real reclaim, refused after it
   thread            own backend connection; advances the lease; stops on request; no heartbeats once lost
 """
-import threading
 import time
 
 import pytest
@@ -18,7 +17,7 @@ from sqlalchemy.exc import OperationalError
 
 import core.worker.lease as lease_mod
 from core.db.session import session_scope
-from core.models import Job, Result
+from core.models import Job
 from core.services.job_state import claim, reclaim_expired
 from tests.invariants.test_jobs import OUTPUT, factory, graph, new_job, secret_key  # noqa: F401  (fixtures)
 from tests.invariants.test_job_retry_schema import set_lease

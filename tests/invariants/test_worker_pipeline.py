@@ -15,9 +15,7 @@ Navigation:
 """
 import io
 import json
-import logging
 import socket
-import threading
 import time
 from dataclasses import replace
 
@@ -35,14 +33,14 @@ from core.engines.base import Engine
 from core.engines.contract import EngineInput, EngineOutput
 from core.logging import configure_logging
 from core.metrics import MetricType
-from core.models import Job, Result as ResultRow
-from core.services.job_state import claim, reclaim_expired
+from core.models import Result as ResultRow
+from core.services.job_state import reclaim_expired
 from core.worker.lease import LeaseState
 from core.worker.pipeline import PipelineDeps, Result, StepHooks, run_attempt
 from tests.invariants.test_job_retry_schema import set_lease
 from tests.invariants.test_jobs import factory, secret_key  # noqa: F401  (fixtures)
 from tests.pg_fault_proxy import PgFaultProxy
-from tests.worker_support import (FakeClock, Faults, World, build_world, claim_attempt, close, faulty_factory, oracle,
+from tests.worker_support import (FakeClock, Faults, build_world, claim_attempt, close, faulty_factory, oracle,
                                   recording_factory, seed_obs)
 
 CANARY = "CANARY-PASSWORD-7c1e"

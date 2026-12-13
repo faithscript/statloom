@@ -30,13 +30,12 @@ Navigation:
 """
 import base64
 import json
-import os
 import time
 import uuid
 
 import pytest
 
-from tests.deploy.harness import ROOT, Audit, KindEnv, docker_available, free_port, run, save_diag, worker_events
+from tests.deploy.harness import Audit, KindEnv, docker_available, free_port, run, save_diag, worker_events
 from tests.deploy.test_compose import assert_expired_lease_recovery
 from tests.worker_procs import wait_for
 

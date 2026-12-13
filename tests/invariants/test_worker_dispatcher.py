@@ -127,7 +127,8 @@ def test_a_failed_publish_keeps_its_mark_and_the_job_stays_queued_for_a_later_cy
 
 
 def test_two_consecutive_failures_open_the_circuit_and_nothing_is_marked_without_a_publish_attempt(factory, graph):
-    ids = [new_job(factory, graph) for _ in range(10)]
+    for _ in range(10):
+        new_job(factory, graph)
     pub = FakePublisher(fail=lambda n: True)
     rep = dispatcher(factory, pub).run_once()
     assert (rep.publish_failed, rep.stopped_by) == (2, "circuit") and pub.calls == 2

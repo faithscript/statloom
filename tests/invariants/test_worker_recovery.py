@@ -10,7 +10,6 @@ Navigation:
   unconfirmed        an unconfirmed reclaim is adopted, not repeated
 """
 import threading
-import time
 from dataclasses import replace
 
 import pytest
@@ -162,7 +161,7 @@ def test_a_reclaimed_job_is_run_by_the_reclaimer_and_completes_exactly_once(fact
     assert (r.status, r.attempt_count, r.results) == ("succeeded", 2, 1)
     # the lapsed original, arriving late, is refused and stores nothing
     with pytest.raises(StaleClaim):
-        with session_scope(factory) as s:
+        with session_scope(factory):
             write_complete(factory, jid, "crashed0", 1, OUTPUT)
     assert row(factory, jid).results == 1
 
@@ -205,7 +204,7 @@ def test_concurrent_cap_failures_fail_the_job_once(factory, graph):
 
 # --- independence from Kafka -------------------------------------------------------------------------------------------------------
 def test_a_blocked_publisher_does_not_delay_recovery(factory, graph):
-    announce = new_job(factory, graph)
+    new_job(factory, graph)                                                        # an announce candidate
     jid = new_job(factory, graph)
     expired_running(factory, jid)
     entered, release = threading.Event(), threading.Event()

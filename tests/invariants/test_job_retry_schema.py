@@ -25,7 +25,7 @@ from alembic import command
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, InternalError, ProgrammingError
 
-from core.db.session import get_engine, session_scope
+from core.db.session import session_scope
 from core.services.announcement import announce_next, mark_announced, pick_candidate
 from core.services.job_state import claim, fail_job, find_expired, reclaim_expired, requeue
 from tests.conftest import _alembic_cfg

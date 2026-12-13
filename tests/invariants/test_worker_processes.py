@@ -21,11 +21,9 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from core.api import ApiDeps, create_app
 from core.api.kafka_publisher import KafkaJobPublisher, ensure_topic
-from core.db.session import session_scope
 from tests.invariants.test_api_phase_b import env, job_body  # noqa: F401  (the `env` fixture)
 from tests.invariants.test_api_phase_b import secret_key as api_secret_key  # noqa: F401
 from tests.invariants.test_jobs import factory, secret_key  # noqa: F401  (fixtures)
