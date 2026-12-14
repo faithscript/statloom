@@ -83,6 +83,13 @@ def rig(factory, graph):
     return make_rig(factory, graph)
 
 
+def test_consumer_rebootstraps_well_before_the_poll_interval(rig):
+    # A broker outage can leave the consumer with no broker handles; librdkafka's 300 s default
+    # re-bootstrap left jobs unconsumed for minutes (issues.md, K9 under contention).
+    assert rig.fk.config["metadata.recovery.rebootstrap.trigger.ms"] == 30_000
+    assert rig.fk.config["metadata.recovery.rebootstrap.trigger.ms"] < rig.fk.config["max.poll.interval.ms"]
+
+
 def pump(rig, n=1):
     for _ in range(n):
         rig.c.step(0)

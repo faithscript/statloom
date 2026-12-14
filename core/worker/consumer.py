@@ -142,6 +142,9 @@ class JobConsumer:
             "enable.auto.commit": False, "enable.auto.offset.store": False, "auto.offset.reset": "earliest",
             "partition.assignment.strategy": "range", "max.poll.interval.ms": 300_000, "session.timeout.ms": 30_000,
             "statistics.interval.ms": 5_000, "log_level": 3,
+            # A broker outage can leave the consumer with no broker handles at all; librdkafka then
+            # re-bootstraps only after this interval (default 300 s), during which it consumes nothing.
+            "metadata.recovery.rebootstrap.trigger.ms": 30_000,
             "on_commit": self._on_commit, "stats_cb": self._on_stats, "error_cb": self._on_error,
             "logger": logging.getLogger("statloom.kafka.lib"),
         }
