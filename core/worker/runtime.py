@@ -132,7 +132,8 @@ class Worker:
         self.consumer = JobConsumer(bootstrap_servers=kafka.bootstrap_servers, topic=kafka.topic, group_id=group_id, settings=s,
                                     factory=self.main_f, slot=self.slot, executor=self.executor, worker=self.worker,
                                     evidence=self.evidence, beacon=lambda: self.beacons.stamp("main"),
-                                    stop_event=self.shutdown_event, poll_timeout=1.0)
+                                    stop_event=self.shutdown_event, poll_timeout=1.0,
+                                    extra_config=_consumer_debug_config(kafka.consumer_debug))
         self.publisher = publisher
         self.dispatcher = self.recovery = None
         if enable_dispatcher:
@@ -387,3 +388,12 @@ class Worker:
                 h.flush()
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _consumer_debug_config(contexts: str) -> dict:
+    """KAFKA_CONSUMER_DEBUG: librdkafka's debug output for the consumer only (it arrives at DEBUG on the library's
+    logger, which is lowered to DEBUG so LOG_LEVEL does not drop it). Empty: nothing changes."""
+    if not contexts:
+        return {}
+    logging.getLogger(KAFKA_LIB_LOGGER).setLevel(logging.DEBUG)
+    return {"debug": contexts, "log_level": 7}

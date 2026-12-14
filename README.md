@@ -202,6 +202,7 @@ scripts/k8s/down.sh                     # deletes the cluster and all its data
 | `KAFKA_BOOTSTRAP_SERVERS` | `127.0.0.1:9094` | Comma-separated `host:port`; use `127.0.0.1`, not `localhost`, for a local broker |
 | `KAFKA_JOBS_TOPIC`, `KAFKA_JOBS_PARTITIONS` | `statloom.jobs`, `6` | The jobs topic (key = job id) |
 | `PUBLISH_TIMEOUT_SECONDS` | `5` | Bounds a whole publish |
+| `KAFKA_CONSUMER_DEBUG` | empty (off) | Diagnostics: librdkafka debug contexts for the worker's consumer (`cgrp`, `consumer`, `broker`, `topic`) |
 | `WORKER_LEASE_SECONDS`, `WORKER_HEARTBEAT_SECONDS` | `60`, `15` | Lease length and heartbeat interval |
 | `WORKER_RETRY_BASE_SECONDS`, `WORKER_RETRY_CAP_SECONDS` | `10`, `300` | Backoff for transient failures |
 | `WORKER_SHUTDOWN_GRACE_SECONDS` | `30` | Time a running job gets after `SIGTERM` (hard exit at grace + 25 s) |

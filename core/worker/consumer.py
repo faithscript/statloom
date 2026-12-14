@@ -256,6 +256,8 @@ class JobConsumer:
         p, o = msg.partition(), msg.offset()
         d = self._tracker.classify(p, o)
         if d.kind is Kind.NOT_OWNED or d.kind is Kind.ALREADY_DONE:
+            log.debug("message_ignored", extra={"partition": p, "offset": o, "reason": d.kind.value,
+                                                 "generation": self._tracker.generation})
             return
         if self._want_paused():                           # slot busy, held, or draining: not now
             self._rewind(p, o)

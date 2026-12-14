@@ -30,17 +30,21 @@ Navigation:
 """
 import base64
 import json
+import os
 import time
 import uuid
 
 import pytest
 
-from tests.deploy.harness import Audit, KindEnv, docker_available, free_port, run, save_diag, worker_events
+from tests.deploy.harness import Audit, GroupWatcher, KindEnv, docker_available, free_port, run, save_diag, worker_events
 from tests.deploy.test_compose import assert_expired_lease_recovery
 from tests.worker_procs import wait_for
 
 pytestmark = pytest.mark.deploy_k8s
 TARGET_HOST = "postgres.statloom.svc.cluster.local"
+# STATLOOM_K8S_CONSUMER_DEBUG=cgrp,consumer: librdkafka consumer debug output and LOG_LEVEL=DEBUG on the workers for the
+# whole module (the open defect in issues.md); K9 also streams the workers' whole logs to files.
+CONSUMER_DEBUG = os.environ.get("STATLOOM_K8S_CONSUMER_DEBUG", "")
 LIVENESS_WINDOW = 10 * 3 + 10 + 10        # period x failureThreshold + period + 10 s: the absence-check window (K8, K9)
 
 
@@ -62,6 +66,9 @@ def kenv(request):
         e = KindEnv(name, port)
         e.deploy_out = r.stdout
         prepare(e)
+        if CONSUMER_DEBUG:                                # diagnostics for the open defect in issues.md: workers only
+            e.k("set", "env", "deployment/worker", f"KAFKA_CONSUMER_DEBUG={CONSUMER_DEBUG}", "LOG_LEVEL=DEBUG")
+            e.k("rollout", "status", "deployment/worker", "--timeout=300s", timeout=360)
         yield e
     finally:
         if getattr(request.session, "testsfailed", 0):
@@ -306,23 +313,40 @@ def committed_offsets(e) -> dict[int, int]:
 
 def test_k9_a_kafka_outage_keeps_submits_and_the_topic_and_offsets_survive(kenv):
     e = kenv
+    if not CONSUMER_DEBUG:
+        return _k9(e)
+    at_replicas(e, 2)
+    followers = [e.follow(p["metadata"]["name"]) for p in e.worker_pods()]   # whole logs: rotation cannot lose them
+    print("worker log streams:", [str(f.path) for f in followers])
+    try:
+        _k9(e)
+    finally:
+        for f in followers:
+            f.p.terminate()
+            f.wait_ended(30)
+
+
+def _k9(e):
     at_replicas(e, 2)
     wait_all_succeeded(e, [e.api.submit(e.fx, "fast") for _ in range(6)])
     wait_for(lambda: e.lag() == 0, "lag 0 before the outage", 60)
     offsets = committed_offsets(e)
     assert offsets, "committed offsets exist before the outage"
     before = e.restart_counts("worker")
-    e.k("scale", "statefulset/kafka", "--replicas=0")
-    wait_for(lambda: e.ready_workers() == 0, "workers not ready while Kafka is down", 120, diag=e.diag)
-    during = e.api.submit(e.fx, "fast")
-    assert e.pg.job(during)["status"] == "queued"
-    end = time.monotonic() + LIVENESS_WINDOW
-    while time.monotonic() < end:
-        assert e.restart_counts("worker") == before
-        time.sleep(2)
-    e.k("scale", "statefulset/kafka", "--replicas=1")
-    e.k("rollout", "status", "statefulset/kafka", "--timeout=240s", timeout=300)
-    wait_status(e, during, "succeeded", timeout=300)
+    with GroupWatcher(e, "k9") as watch:                 # the open defect in issues.md: sample the group throughout
+        e.k("scale", "statefulset/kafka", "--replicas=0")
+        wait_for(lambda: e.ready_workers() == 0, "workers not ready while Kafka is down", 120, diag=e.diag)
+        during = e.api.submit(e.fx, "fast")
+        assert e.pg.job(during)["status"] == "queued"
+        end = time.monotonic() + LIVENESS_WINDOW
+        while time.monotonic() < end:
+            assert e.restart_counts("worker") == before
+            time.sleep(2)
+        e.k("scale", "statefulset/kafka", "--replicas=1")
+        e.k("rollout", "status", "statefulset/kafka", "--timeout=240s", timeout=300)
+        wait_for(lambda: e.pg.job(during).get("status") == "succeeded", f"job {during} to succeed after Kafka returned",
+                 300, diag=lambda: f"{e.pg.job(during)}\n{Audit(e.pg.audit(during))}\n"
+                                   f"full diagnostics: {e.full_diag('k9')}\ngroup samples: {watch.path}")
     e.wait_workers_ready(2)
     parts = e.kafka("/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--describe",
                     "--topic", "statloom.jobs").count("Partition:")

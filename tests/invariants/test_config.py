@@ -17,7 +17,7 @@ from core.config import ConfigError, load_kafka_settings, load_settings
 PASSWORD = "SUPERSECRETPW-123"
 GOOD_URL = f"postgresql+psycopg://statloom:{PASSWORD}@db.internal:5432/statloom"
 ALL_VARS = ["DATABASE_URL", "STATLOOM_SECRET_KEY", "KAFKA_BOOTSTRAP_SERVERS", "KAFKA_JOBS_TOPIC",
-            "KAFKA_JOBS_PARTITIONS", "KAFKA_REPLICATION_FACTOR", "PUBLISH_TIMEOUT_SECONDS",
+            "KAFKA_JOBS_PARTITIONS", "KAFKA_REPLICATION_FACTOR", "PUBLISH_TIMEOUT_SECONDS", "KAFKA_CONSUMER_DEBUG",
             "MAX_BODY_BYTES", "LOG_LEVEL"]
 
 
@@ -113,6 +113,16 @@ def test_kafka_settings_load_without_a_database_or_a_key(monkeypatch):
         monkeypatch.delenv(v, raising=False)
     k = load_kafka_settings()
     assert k.topic == "statloom.jobs"
+    assert k.consumer_debug == ""
+
+
+def test_consumer_debug_accepts_known_contexts_and_names_only_the_variable_otherwise(monkeypatch):
+    monkeypatch.setenv("KAFKA_CONSUMER_DEBUG", " CGRP, consumer,cgrp ")
+    assert load_kafka_settings().consumer_debug == "cgrp,consumer"
+    monkeypatch.setenv("KAFKA_CONSUMER_DEBUG", "cgrp,msg-sekrit")
+    with pytest.raises(ConfigError) as e:
+        load_kafka_settings()
+    assert "KAFKA_CONSUMER_DEBUG" in str(e.value) and "sekrit" not in str(e.value)
 
 
 def test_loading_settings_does_not_change_the_environment(env):

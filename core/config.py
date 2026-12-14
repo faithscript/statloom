@@ -9,7 +9,7 @@ Navigation:
 
 Settings read here: DATABASE_URL (must be a postgresql+psycopg URL), KAFKA_BOOTSTRAP_SERVERS,
 KAFKA_JOBS_TOPIC, KAFKA_JOBS_PARTITIONS, KAFKA_REPLICATION_FACTOR, PUBLISH_TIMEOUT_SECONDS,
-MAX_BODY_BYTES, LOG_LEVEL. STATLOOM_SECRET_KEY is
+KAFKA_CONSUMER_DEBUG, MAX_BODY_BYTES, LOG_LEVEL. STATLOOM_SECRET_KEY is
 validated here too (through core.security.check_secret_key) but is still read by core.security, so
 the existing encryption code and tests are untouched. core.db and core.security do not import this
 module; this module passes explicit values (for example the database URL) to them.
@@ -29,6 +29,8 @@ from core.security import SecretsConfigError, check_secret_key
 _TOPIC = re.compile(r"[A-Za-z0-9._-]{1,200}\Z")
 _HOSTPORT = re.compile(r"[A-Za-z0-9._-]+:[0-9]{1,5}\Z")
 _LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+# librdkafka debug contexts the worker's consumer may enable (diagnostics only; none of them logs message payloads)
+_CONSUMER_DEBUG = {"cgrp", "consumer", "broker", "topic"}
 _DRIVER = "postgresql+psycopg"      # the driver the project installs; a bare postgresql:// would select psycopg2
 
 
@@ -43,6 +45,7 @@ class KafkaSettings:
     partitions: int = 6
     replication_factor: int = 1
     publish_timeout_seconds: float = 5.0
+    consumer_debug: str = ""          # librdkafka `debug` contexts for the worker's consumer; empty = off
 
 
 @dataclass(frozen=True)
@@ -83,7 +86,15 @@ def load_kafka_settings() -> KafkaSettings:
         partitions=_number("KAFKA_JOBS_PARTITIONS", env.get("KAFKA_JOBS_PARTITIONS", "6"), int, 1, 1000),
         replication_factor=_number("KAFKA_REPLICATION_FACTOR", env.get("KAFKA_REPLICATION_FACTOR", "1"), int, 1, 10),
         publish_timeout_seconds=_number("PUBLISH_TIMEOUT_SECONDS", env.get("PUBLISH_TIMEOUT_SECONDS", "5"), float, 0.1, 60.0),
+        consumer_debug=_consumer_debug(env.get("KAFKA_CONSUMER_DEBUG", "")),
     )
+
+
+def _consumer_debug(raw: str) -> str:
+    contexts = [c.strip().lower() for c in raw.split(",") if c.strip()]
+    if any(c not in _CONSUMER_DEBUG for c in contexts):
+        raise ConfigError("KAFKA_CONSUMER_DEBUG must be a comma-separated subset of " + ", ".join(sorted(_CONSUMER_DEBUG)))
+    return ",".join(dict.fromkeys(contexts))
 
 
 def load_settings() -> Settings:
