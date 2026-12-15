@@ -391,8 +391,6 @@ class Worker:
 
 
 def _consumer_debug_config(contexts: str) -> dict:
-    """KAFKA_CONSUMER_DEBUG: librdkafka's debug output for the consumer only (it arrives at DEBUG on the library's
-    logger, which is lowered to DEBUG so LOG_LEVEL does not drop it). Empty: nothing changes."""
     if not contexts:
         return {}
     logging.getLogger(KAFKA_LIB_LOGGER).setLevel(logging.DEBUG)

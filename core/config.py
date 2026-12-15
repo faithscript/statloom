@@ -29,7 +29,6 @@ from core.security import SecretsConfigError, check_secret_key
 _TOPIC = re.compile(r"[A-Za-z0-9._-]{1,200}\Z")
 _HOSTPORT = re.compile(r"[A-Za-z0-9._-]+:[0-9]{1,5}\Z")
 _LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
-# librdkafka debug contexts the worker's consumer may enable (diagnostics only; none of them logs message payloads)
 _CONSUMER_DEBUG = {"cgrp", "consumer", "broker", "topic"}
 _DRIVER = "postgresql+psycopg"      # the driver the project installs; a bare postgresql:// would select psycopg2
 
@@ -45,7 +44,7 @@ class KafkaSettings:
     partitions: int = 6
     replication_factor: int = 1
     publish_timeout_seconds: float = 5.0
-    consumer_debug: str = ""          # librdkafka `debug` contexts for the worker's consumer; empty = off
+    consumer_debug: str = ""
 
 
 @dataclass(frozen=True)

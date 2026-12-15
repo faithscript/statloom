@@ -84,10 +84,19 @@ def rig(factory, graph):
 
 
 def test_consumer_rebootstraps_well_before_the_poll_interval(rig):
-    # A broker outage can leave the consumer with no broker handles; librdkafka's 300 s default
-    # re-bootstrap left jobs unconsumed for minutes (issues.md, K9 under contention).
     assert rig.fk.config["metadata.recovery.rebootstrap.trigger.ms"] == 30_000
     assert rig.fk.config["metadata.recovery.rebootstrap.trigger.ms"] < rig.fk.config["max.poll.interval.ms"]
+
+
+def test_consumer_state_is_logged_at_debug_at_most_every_30_seconds(rig, caplog):
+    import logging
+    caplog.set_level(logging.DEBUG, logger="statloom.worker.consumer")
+    rig.c._state_logged_at = float("-inf")
+    pump(rig, 3)
+    rig.clock.advance(31)
+    pump(rig)
+    states = [r for r in caplog.records if r.getMessage() == "consumer_state"]
+    assert len(states) == 2 and states[0].reason == "fetching" and states[0].partition == 0
 
 
 def pump(rig, n=1):

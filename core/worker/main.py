@@ -4,6 +4,8 @@ Reads the same environment as the API (DATABASE_URL, STATLOOM_SECRET_KEY, KAFKA_
 A bad setting stops the process with exit code 1 and a message that names the variable, never its value. An unreachable
 Postgres or Kafka does NOT exit: the worker stays alive and not ready and retries (see runtime.py).
 """
+import faulthandler
+import signal
 import sys
 
 from core.config import ConfigError, load_settings, load_worker_settings
@@ -18,6 +20,7 @@ def main() -> int:
         print(f"configuration error: {e}", file=sys.stderr)
         return 1
     configure_logging(settings.log_level)
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
     from core.worker.runtime import Worker            # imported late: configuration errors must not need the Kafka client
     return Worker(database_url=settings.database_url, kafka=settings.kafka, settings=worker_settings).run()
 

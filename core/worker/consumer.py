@@ -67,6 +67,9 @@ TRANSIENT = {"REQUEST_TIMED_OUT", "COORDINATOR_NOT_AVAILABLE", "NOT_COORDINATOR"
              "_TRANSPORT", "_TIMED_OUT", "_WAIT_COORD", "_ALL_BROKERS_DOWN", "_DESTROY"}
 
 
+STATE_LOG_SECONDS = 30.0
+
+
 class State(Enum):
     STARTING = "starting"
     FETCHING = "fetching"
@@ -133,6 +136,7 @@ class JobConsumer:
         self._paused_parts: set[int] = set()          # partitions this consumer has paused (the client's pause state)
         self._draining = False
         self._hold_until = 0.0
+        self._state_logged_at = float("-inf")
         self._hold_failures = 0
         self._started = False
         self.fatal = False
@@ -142,8 +146,6 @@ class JobConsumer:
             "enable.auto.commit": False, "enable.auto.offset.store": False, "auto.offset.reset": "earliest",
             "partition.assignment.strategy": "range", "max.poll.interval.ms": 300_000, "session.timeout.ms": 30_000,
             "statistics.interval.ms": 5_000, "log_level": 3,
-            # A broker outage can leave the consumer with no broker handles at all; librdkafka then
-            # re-bootstraps only after this interval (default 300 s), during which it consumes nothing.
             "metadata.recovery.rebootstrap.trigger.ms": 30_000,
             "on_commit": self._on_commit, "stats_cb": self._on_stats, "error_cb": self._on_error,
             "logger": logging.getLogger("statloom.kafka.lib"),
@@ -216,6 +218,7 @@ class JobConsumer:
     # --- one iteration -----------------------------------------------------------------------------------
     def step(self, poll_timeout: float = 1.0) -> None:
         self._beacon()
+        self._log_state()
         self._drain_completions()
         self._sync_pause()
         self._issue_commits()
@@ -234,6 +237,13 @@ class JobConsumer:
             log.error("handler_error", extra={"partition": p, "offset": o, "reason": type(e).__name__.lower()[:60]})
             self._begin_hold()
             self._rewind(p, o)
+
+    def _log_state(self) -> None:
+        now = self._clock()
+        if now - self._state_logged_at >= STATE_LOG_SECONDS and log.isEnabledFor(logging.DEBUG):
+            self._state_logged_at = now
+            log.debug("consumer_state", extra={"reason": self.state.value, "partition": len(self._paused_parts),
+                                               "generation": self._tracker.generation})
 
     def _sync_pause(self) -> None:
         """Make the client's pause state match what is required: everything paused while busy, held or draining;

@@ -42,8 +42,6 @@ from tests.worker_procs import wait_for
 
 pytestmark = pytest.mark.deploy_k8s
 TARGET_HOST = "postgres.statloom.svc.cluster.local"
-# STATLOOM_K8S_CONSUMER_DEBUG=cgrp,consumer: librdkafka consumer debug output and LOG_LEVEL=DEBUG on the workers for the
-# whole module (the open defect in issues.md); K9 also streams the workers' whole logs to files.
 CONSUMER_DEBUG = os.environ.get("STATLOOM_K8S_CONSUMER_DEBUG", "")
 LIVENESS_WINDOW = 10 * 3 + 10 + 10        # period x failureThreshold + period + 10 s: the absence-check window (K8, K9)
 
@@ -66,7 +64,7 @@ def kenv(request):
         e = KindEnv(name, port)
         e.deploy_out = r.stdout
         prepare(e)
-        if CONSUMER_DEBUG:                                # diagnostics for the open defect in issues.md: workers only
+        if CONSUMER_DEBUG:
             e.k("set", "env", "deployment/worker", f"KAFKA_CONSUMER_DEBUG={CONSUMER_DEBUG}", "LOG_LEVEL=DEBUG")
             e.k("rollout", "status", "deployment/worker", "--timeout=300s", timeout=360)
         yield e
@@ -316,7 +314,7 @@ def test_k9_a_kafka_outage_keeps_submits_and_the_topic_and_offsets_survive(kenv)
     if not CONSUMER_DEBUG:
         return _k9(e)
     at_replicas(e, 2)
-    followers = [e.follow(p["metadata"]["name"]) for p in e.worker_pods()]   # whole logs: rotation cannot lose them
+    followers = [e.follow(p["metadata"]["name"]) for p in e.worker_pods()]
     print("worker log streams:", [str(f.path) for f in followers])
     try:
         _k9(e)
@@ -333,7 +331,7 @@ def _k9(e):
     offsets = committed_offsets(e)
     assert offsets, "committed offsets exist before the outage"
     before = e.restart_counts("worker")
-    with GroupWatcher(e, "k9") as watch:                 # the open defect in issues.md: sample the group throughout
+    with GroupWatcher(e, "k9") as watch:
         e.k("scale", "statefulset/kafka", "--replicas=0")
         wait_for(lambda: e.ready_workers() == 0, "workers not ready while Kafka is down", 120, diag=e.diag)
         during = e.api.submit(e.fx, "fast")

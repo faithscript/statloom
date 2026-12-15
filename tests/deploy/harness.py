@@ -422,8 +422,6 @@ class KindEnv:
                 for p in items}
 
     def diag(self) -> str:
-        """A short summary for the failure message, ending with the path of the full diagnostics it also saves (last,
-        so a caller that keeps only the tail still has it)."""
         parts = [self.k("get", "pods", "-o", "wide", check=False).stdout,
                  self.k("get", "events", "--sort-by=.lastTimestamp", check=False).stdout[-3000:]]
         for p in self.worker_pods(running_only=False):
@@ -433,8 +431,6 @@ class KindEnv:
         return "\n".join(parts)
 
     def group_snapshot(self) -> str:
-        """The consumer group's state, members with their partitions, and per-partition offsets and lag, plus pod
-        readiness. Never raises: while Kafka is down the CLI's error text is the snapshot."""
         cli = ["exec", "kafka-0", "--", "/opt/kafka/bin/kafka-consumer-groups.sh", "--bootstrap-server", "localhost:9092",
                "--describe", "--group", "statloom-workers"]
         out = [self.k("get", "pods", "-o", "wide", check=False, timeout=30).stdout]
@@ -444,8 +440,6 @@ class KindEnv:
         return "\n".join(out)
 
     def worker_logs_without_dispatcher(self) -> str:
-        """Every worker pod's whole log (and its previous container's, after a restart), except the dispatcher's JSON
-        lines: those filled the truncated output of the K9 failure and hid the consumer's events."""
         parts = []
         for p in self.worker_pods(running_only=False):
             n = p["metadata"]["name"]
@@ -455,8 +449,18 @@ class KindEnv:
                 parts.append(f"--- {n}{' (previous container)' if previous else ''}\n" + "\n".join(kept))
         return "\n".join(parts)
 
+    def dump_worker_threads(self) -> None:
+        for n in self.worker_pods():
+            name = n["metadata"]["name"]
+            try:
+                self.k("exec", name, "--", "python", "-c", "import os, signal; os.kill(1, signal.SIGUSR1)",
+                       check=False, timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+        time.sleep(2)
+
     def full_diag(self, name: str) -> Path:
-        """Save everything needed to tell a consumer defect from a group or timing problem; returns the file."""
+        self.dump_worker_threads()
         return save_diag(f"k8s-{name}", "\n".join([
             "=== events", self.k("get", "events", "--sort-by=.lastTimestamp", check=False).stdout,
             "=== consumer group", self.group_snapshot(),
@@ -468,12 +472,10 @@ def _is_dispatcher(line: str) -> bool:
     try:
         return json.loads(line).get("logger") == "statloom.worker.dispatcher"
     except (ValueError, AttributeError):
-        return False                                        # not a JSON object: keep it (e.g. a traceback)
+        return False
 
 
 class GroupWatcher:
-    """Appends KindEnv.group_snapshot() to a file every `interval` seconds from a background thread, so a failure shows
-    how group membership, assignment, lag and readiness evolved, not one final snapshot. Use as a context manager."""
 
     def __init__(self, env: "KindEnv", name: str, interval: float = 5.0):
         DIAG_DIR.mkdir(parents=True, exist_ok=True)
