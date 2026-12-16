@@ -276,3 +276,14 @@ def test_when_the_database_is_unreachable_the_same_message_is_held_and_processed
     finally:
         engine.dispose()
         proxy.close()
+
+
+def test_a_fetcher_that_stops_behind_the_consumers_back_is_reported_stalled(kafka_bootstrap, topic, factory):
+    settings = replace(WorkerSettings(), fetch_stall_seconds=6)
+    with Running(kafka_bootstrap, topic, group(), factory, settings=settings) as w:
+        raw = w.consumer._consumer
+        wait_for(lambda: bool(raw.assignment()), "the assignment")
+        time.sleep(16)
+        assert not w.consumer.fetch_progress.stalled(), "an idle, healthy consumer was reported stalled"
+        raw.pause(raw.assignment())
+        wait_for(w.consumer.fetch_progress.stalled, "the stall to be reported", timeout=30)

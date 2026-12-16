@@ -151,7 +151,8 @@ class Worker:
                                   started=lambda: self.consumer.state.value != "starting",
                                   draining=self.shutdown_event.is_set, fatal=lambda: self.consumer.fatal,
                                   attempt_started_at=lambda: self.executor.current_started_at,
-                                  attempt_lease_ok=self._lease_ok, require_topic=True)
+                                  attempt_lease_ok=self._lease_ok, require_topic=True,
+                                  fetch_stalled=self.consumer.fetch_progress.stalled)
         self._health_server = None
         self._last_ready: tuple[bool, str] | None = None
 

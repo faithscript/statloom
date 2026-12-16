@@ -9,7 +9,10 @@ Navigation:
 Liveness (restart me?) is LOCAL and bounded: every loop stamps a beacon around each sub-operation, and each operation has
 its own timeout, so a dependency outage makes operations fail but they still return and stamp; only a single operation
 that ignores its timeout (a hang), or a job past `job_max_runtime`, fails liveness. It never touches Postgres or Kafka,
-so an outage cannot cause a restart storm. Readiness (send me work / roll out?) is computed at REQUEST time from
+so an outage cannot cause a restart storm. One exception reads Kafka evidence from memory: the consumer's fetcher
+must keep sending fetch requests while its group is up and steady and a partition is assigned and unpaused; a fetcher
+that stops for fetch_stall_seconds under those conditions fails liveness (the librdkafka stall in 09_consumer_stall).
+An outage leaves the group not steady, which resets that clock, so it cannot cause a restart storm either. Readiness (send me work / roll out?) is computed at REQUEST time from
 timestamped evidence: an observation older than its max age counts as failed, so a hung probe leaves the worker not
 ready instead of a stale "ready". Kafka evidence is the client's own statistics (a live broker and a steady group join),
 never "subscribe() returned"; a worker with no partitions is ready on that evidence (it has connectivity and membership,
@@ -43,11 +46,13 @@ class HealthState:
                  started: Callable[[], bool] = lambda: True, draining: Callable[[], bool] = lambda: False,
                  fatal: Callable[[], bool] = lambda: False,
                  attempt_started_at: Callable[[], float | None] = lambda: None,
-                 attempt_lease_ok: Callable[[], bool] = lambda: True, require_topic: bool = False) -> None:
+                 attempt_lease_ok: Callable[[], bool] = lambda: True, require_topic: bool = False,
+                 fetch_stalled: Callable[[], bool] = lambda: False) -> None:
         self._s, self._beacons, self._evidence, self._clock = settings, beacons, evidence, clock
         self._started, self._draining, self._fatal = started, draining, fatal
         self._attempt_started_at, self._attempt_lease_ok = attempt_started_at, attempt_lease_ok
         self._require_topic = require_topic
+        self._fetch_stalled = fetch_stalled
 
     def _probe_max_age(self) -> float:
         return max(30.0, POSTGRES_MAX_AGE_FACTOR * self._s.readiness_check_seconds)
@@ -61,7 +66,7 @@ class HealthState:
         began = self._attempt_started_at()
         if began is not None and self._clock() - began > self._s.job_max_runtime_seconds:
             return False                                       # a hung engine: the restart is what actually kills it
-        return True
+        return not self._fetch_stalled()
 
     def readiness(self) -> bool:
         if not self._started() or self._fatal() or self._draining():

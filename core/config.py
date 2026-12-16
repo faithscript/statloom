@@ -29,7 +29,7 @@ from core.security import SecretsConfigError, check_secret_key
 _TOPIC = re.compile(r"[A-Za-z0-9._-]{1,200}\Z")
 _HOSTPORT = re.compile(r"[A-Za-z0-9._-]+:[0-9]{1,5}\Z")
 _LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
-_CONSUMER_DEBUG = {"cgrp", "consumer", "broker", "topic"}
+_CONSUMER_DEBUG = {"cgrp", "consumer", "fetch", "broker", "topic"}
 _DRIVER = "postgresql+psycopg"      # the driver the project installs; a bare postgresql:// would select psycopg2
 
 
@@ -150,6 +150,7 @@ class WorkerSettings:
     cleanup_budget_seconds: float = 10.0
     job_max_runtime_seconds: float = 3600.0
     liveness_stall_seconds: float = 120.0
+    fetch_stall_seconds: float = 120.0
     readiness_check_seconds: float = 10.0
     health_port: int = 8081
     query_timeout_seconds: float = 30.0
@@ -207,6 +208,7 @@ _WORKER_ENV = {   # field -> (variable, cast, low, high)
     "cleanup_budget_seconds": ("WORKER_CLEANUP_BUDGET_SECONDS", float, 0.5, 300.0),
     "job_max_runtime_seconds": ("WORKER_JOB_MAX_RUNTIME_SECONDS", float, 1.0, 604_800.0),
     "liveness_stall_seconds": ("WORKER_LIVENESS_STALL_SECONDS", float, 1.0, 3600.0),
+    "fetch_stall_seconds": ("WORKER_FETCH_STALL_SECONDS", float, 30.0, 3600.0),
     "readiness_check_seconds": ("WORKER_READINESS_CHECK_SECONDS", float, 0.1, 600.0),
     "health_port": ("WORKER_HEALTH_PORT", int, 1, 65535),
     "query_timeout_seconds": ("WORKER_QUERY_TIMEOUT_SECONDS", float, 0.1, 3600.0),

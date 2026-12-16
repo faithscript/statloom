@@ -92,6 +92,16 @@ def wait_running(e, jid, timeout=90) -> dict:
     return e.pg.job(jid)
 
 
+def catch_running(e, hold, tries=3) -> tuple[str, dict]:
+    for _ in range(tries):
+        jid = e.api.submit(e.fx, "slow", hold=hold)
+        wait_for(lambda: e.pg.job(jid).get("status") in ("running", "succeeded"), f"job {jid} to run", 90, diag=e.diag)
+        j = e.pg.job(jid)
+        if j.get("status") == "running":
+            return jid, j
+    pytest.fail(f"no job with hold={hold} was seen running in {tries} tries")
+
+
 def wait_all_succeeded(e, ids, timeout=300):
     wait_for(lambda: all(e.pg.job(j).get("status") == "succeeded" for j in ids), f"{len(ids)} jobs to succeed", timeout,
              diag=lambda: f"{e.pg.ops('status_counts')}\n{e.diag()[-6000:]}")
@@ -180,8 +190,7 @@ def test_k5_graceful_pod_deletion_g1_and_g2(kenv):
     e = kenv
     at_replicas(e, 2)
     # G1: the job ends inside the 3 s grace
-    jid = e.api.submit(e.fx, "slow", hold=1.5)
-    j = wait_running(e, jid)
+    jid, j = catch_running(e, hold=1.5)
     pod = e.pod_of_worker(j["claimed_by"])
     f = e.follow(pod)
     e.k("delete", "pod", pod, "--wait=false")

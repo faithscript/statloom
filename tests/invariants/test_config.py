@@ -119,6 +119,8 @@ def test_kafka_settings_load_without_a_database_or_a_key(monkeypatch):
 def test_consumer_debug_accepts_known_contexts_and_names_only_the_variable_otherwise(monkeypatch):
     monkeypatch.setenv("KAFKA_CONSUMER_DEBUG", " CGRP, consumer,cgrp ")
     assert load_kafka_settings().consumer_debug == "cgrp,consumer"
+    monkeypatch.setenv("KAFKA_CONSUMER_DEBUG", "cgrp,consumer,fetch")
+    assert load_kafka_settings().consumer_debug == "cgrp,consumer,fetch"
     monkeypatch.setenv("KAFKA_CONSUMER_DEBUG", "cgrp,msg-sekrit")
     with pytest.raises(ConfigError) as e:
         load_kafka_settings()

@@ -99,6 +99,48 @@ def test_consumer_state_is_logged_at_debug_at_most_every_30_seconds(rig, caplog)
     assert len(states) == 2 and states[0].reason == "fetching" and states[0].partition == 0
 
 
+def stats(fetches, cgrp="up", join="steady"):
+    return json.dumps({"brokers": {"k:9092/1": {"state": "UP", "nodeid": 1, "req": {"Fetch": fetches}}},
+                       "cgrp": {"state": cgrp, "join_state": join}})
+
+
+def test_a_steady_consumer_that_stops_fetching_reports_a_stall_once(rig, caplog):
+    import logging
+    caplog.set_level(logging.WARNING, logger="statloom.worker.consumer")
+    on_stats = rig.fk.config["stats_cb"]
+    on_stats(stats(4))
+    rig.clock.advance(119)
+    on_stats(stats(4))
+    assert not rig.c.fetch_progress.stalled()
+    rig.clock.advance(1)
+    on_stats(stats(4))
+    rig.clock.advance(5)
+    on_stats(stats(4))
+    assert rig.c.fetch_progress.stalled()
+    stalls = [r for r in caplog.records if r.getMessage() == "consumer_fetch_stalled"]
+    assert len(stalls) == 1 and stalls[0].partition == 1 and stalls[0].duration_ms == 120_000
+    on_stats(stats(5))
+    assert not rig.c.fetch_progress.stalled()
+
+
+@pytest.mark.parametrize("cgrp, join, busy, assigned", [
+    ("query-coord", "steady", False, True), ("up", "wait-join", False, True), ("up", "steady", True, True),
+    ("up", "steady", False, False),
+])
+def test_no_stall_is_counted_when_fetches_are_not_expected(rig, cgrp, join, busy, assigned):
+    if busy:
+        assert rig.slot.try_acquire("consumer")
+        pump(rig)
+    if not assigned:
+        rig.fk.revoke()
+        pump(rig)
+    on_stats = rig.fk.config["stats_cb"]
+    for _ in range(40):
+        on_stats(stats(4, cgrp, join))
+        rig.clock.advance(5)
+    assert not rig.c.fetch_progress.stalled()
+
+
 def pump(rig, n=1):
     for _ in range(n):
         rig.c.step(0)

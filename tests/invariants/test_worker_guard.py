@@ -10,7 +10,8 @@ import threading
 
 import pytest
 
-from core.worker.evidence import Beacons, EvidenceBoard, KafkaEvidence, parse_kafka_stats
+from core.worker.evidence import Beacons, EvidenceBoard, FetchProgress, KafkaEvidence, parse_kafka_stats
+from tests.worker_support import FakeClock
 from core.worker.guard import AttemptGuard, GuardState
 from core.worker.slot import WorkSlot
 
@@ -150,3 +151,39 @@ def test_kafka_stats_are_reduced_to_connectivity_and_membership():
     assert not parse_kafka_stats('{"brokers": {"b": {"state": "UP", "nodeid": 1}}}').connected_and_steady          # no group yet
     assert parse_kafka_stats("{not json") is None and parse_kafka_stats(b"") is None
     assert parse_kafka_stats("[]") is None
+
+
+def test_kafka_stats_count_fetch_requests_on_real_brokers_only():
+    stats = ('{"brokers": {"k:9092/1": {"state": "UP", "nodeid": 1, "req": {"Fetch": 7, "Heartbeat": 3}},'
+             ' "k:9092/2": {"state": "DOWN", "nodeid": 2, "req": {"Fetch": 5}},'
+             ' "bootstrap": {"state": "UP", "nodeid": -1, "req": {"Fetch": 100}}},'
+             ' "cgrp": {"state": "up", "join_state": "steady"}}')
+    ev = parse_kafka_stats(stats)
+    assert ev.fetch_requests == 12 and ev.group_steady
+    assert not parse_kafka_stats('{"cgrp": {"state": "query-coord", "join_state": "steady"}}').group_steady
+    assert not parse_kafka_stats('{"cgrp": {"state": "up", "join_state": "wait-join"}}').group_steady
+    assert parse_kafka_stats('{"brokers": {"b": {"state": "UP", "nodeid": 1}}}').fetch_requests == 0
+
+
+def test_fetch_progress_stalls_only_while_expecting_fetches_that_do_not_come():
+    c = FakeClock()
+    f = FetchProgress(60, c)
+    assert not f.observe(10, True) and not f.stalled()
+    c.advance(59)
+    assert not f.observe(10, True) and not f.stalled()
+    c.advance(1)
+    assert f.observe(10, True) and f.stalled()
+    c.advance(5)
+    assert not f.observe(10, True) and f.stalled()
+    assert not f.observe(11, True) and not f.stalled()
+    c.advance(61)
+    assert f.stalled()
+    assert not f.observe(11, False) and not f.stalled()
+    c.advance(120)
+    assert not f.observe(11, False) and not f.stalled()
+    assert not f.observe(11, True)
+    c.advance(59)
+    assert not f.stalled()
+    assert not f.observe(3, True)
+    c.advance(59)
+    assert not f.stalled()

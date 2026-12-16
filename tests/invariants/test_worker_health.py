@@ -52,6 +52,16 @@ def test_liveness_fails_only_when_a_loop_stops_stamping_or_a_job_overruns():
     assert h.liveness()
 
 
+def test_liveness_fails_while_the_fetcher_is_stalled():
+    stalled = {"v": False}
+    h, _, _ = state(FakeClock(), fetch_stalled=lambda: stalled["v"])
+    assert h.liveness()
+    stalled["v"] = True
+    assert not h.liveness()
+    stalled["v"] = False
+    assert h.liveness()
+
+
 def test_liveness_never_depends_on_the_dependencies():
     c = FakeClock()
     h, b, e = state(c)

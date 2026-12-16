@@ -96,7 +96,7 @@ def test_environment_values_are_read_and_the_reconcile_budget_defaults_to_the_le
     ("WORKER_LEASE_SECONDS", "abc"), ("WORKER_LEASE_SECONDS", "nan"), ("WORKER_LEASE_SECONDS", "inf"),
     ("WORKER_LEASE_SECONDS", "-5"), ("WORKER_DISPATCH_BATCH", "0"), ("WORKER_DISPATCH_BATCH", "1.5"),
     ("WORKER_HEALTH_PORT", "70000"), ("WORKER_HEALTH_PORT", "0"), ("WORKER_MAX_ROWS", "-1"),
-    ("WORKER_RETRY_CAP_SECONDS", "99999"),
+    ("WORKER_RETRY_CAP_SECONDS", "99999"), ("WORKER_FETCH_STALL_SECONDS", "29"),
 ])
 def test_a_bad_value_names_the_variable_and_never_echoes_the_value(monkeypatch, var, bad):
     monkeypatch.setenv(var, bad)

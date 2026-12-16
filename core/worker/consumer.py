@@ -49,7 +49,7 @@ from typing import Any, Callable
 from confluent_kafka import Consumer, KafkaError, KafkaException, TopicPartition
 
 from core.services.job_state import reclaim_expired
-from core.worker.evidence import EvidenceBoard, parse_kafka_stats
+from core.worker.evidence import EvidenceBoard, FetchProgress, parse_kafka_stats
 from core.worker.executor import AttemptExecutor
 from core.worker.messages import MalformedMessage, parse_message
 from core.worker.partitions import Kind, PartitionTracker, Receipt
@@ -119,6 +119,7 @@ class JobConsumer:
         self._poll_timeout = poll_timeout
         self._slot, self._executor, self._worker = slot, executor, worker
         self._evidence = evidence
+        self.fetch_progress = FetchProgress(settings.fetch_stall_seconds, clock)
         self._beacon = beacon or (lambda: None)
         self._stop = stop_event or threading.Event()
         self._clock, self._sleep, self._rng = clock, sleep, rng or random.Random()
@@ -506,6 +507,12 @@ class JobConsumer:
         ev = parse_kafka_stats(raw)
         if self._evidence is not None:
             self._evidence.record("kafka", bool(ev and ev.connected_and_steady))
+        if ev is None:
+            return
+        fetching = {tp.partition for tp in self._consumer.assignment()} - self._paused_parts
+        if self.fetch_progress.observe(ev.fetch_requests, ev.group_steady and bool(fetching)):
+            log.warning("consumer_fetch_stalled", extra={"partition": len(fetching), "generation": self._tracker.generation,
+                                                         "duration_ms": int(self.fetch_progress.stalled_seconds() * 1000)})
 
     def _on_error(self, err) -> None:
         try:

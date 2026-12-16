@@ -106,7 +106,7 @@ The database enforces every edge with triggers, including "never claimed before 
 
 **Offsets.** Offsets are committed only after a message's disposition is durable and known (finished, retry scheduled, or nothing to do), never past a delivered but unprocessed message, and never by a stale partition assignment. An outage holds the message instead of acknowledging it. Commits are asynchronous, because a synchronous commit with the broker down blocked for 30.25 s in a measurement. Asynchronous answers can arrive out of order (reproduced on a real broker), so each commit carries a unique token in its offset metadata and every answer is matched by token.
 
-**Shutdown and health.** `SIGTERM` starts a ladder with one deadline: stop taking work, let the running job finish within 30 s, otherwise release it with a fenced fail-and-requeue, clean up within bounds, and exit by 55 s at the latest (code 3 if forced). Liveness (`/healthz`) fails only when a loop stops making progress or a job exceeds its maximum runtime, never because Postgres or Kafka is down, so an outage causes no restart storm. Readiness (`/readyz`) needs fresh evidence that Postgres and the schema, the Kafka consumer group, and the jobs topic are all usable.
+**Shutdown and health.** `SIGTERM` starts a ladder with one deadline: stop taking work, let the running job finish within 30 s, otherwise release it with a fenced fail-and-requeue, clean up within bounds, and exit by 55 s at the latest (code 3 if forced). Liveness (`/healthz`) fails only when a loop stops making progress, a job exceeds its maximum runtime, or the Kafka consumer stops fetching while its group is up and it has unpaused partitions; never because Postgres or Kafka is down, so an outage causes no restart storm. Readiness (`/readyz`) needs fresh evidence that Postgres and the schema, the Kafka consumer group, and the jobs topic are all usable.
 
 **Containers and Kubernetes.** `tini` runs as PID 1, because Python as PID 1 ignored a `SIGTERM` during start-up in a measured experiment. The Kubernetes worker Deployment uses startup and liveness probes on `/healthz`, readiness on `/readyz`, and `terminationGracePeriodSeconds: 75`: the worker's 55 s shutdown budget plus a 20 s margin. A test derives the budget from each configuration and enforces that rule. Rolling updates start a new worker before stopping an old one. `scripts/k8s/deploy.sh` applies configuration, the backing services, and the migration and topic Jobs (named per deploy, so an earlier success can't stand in for this one) before the application, and stops if setup fails.
 
@@ -118,7 +118,7 @@ The database enforces every edge with triggers, including "never claimed before 
 | Computation | **Not** exactly-once: it can run again after a crash, a lost lease, a frozen worker, a shutdown release, or a reclaim | By design: a crashed worker can't be told apart from a slow one. Only the first fenced outcome is kept |
 | Delivery | At least once; duplicates are harmless because the claim decides | Verified |
 | Finished jobs | A redelivered message for a finished job is acknowledged after a read and never re-runs the job | Verified |
-| Announcement and recovery | Eventual, provided Postgres (and, for announcement, Kafka) is reachable and a worker has capacity; no latency bound | Demonstrated with real processes, containers, and pods. **Open:** one Kafka-outage recovery test failed under deliberate CPU contention (see [Known Limitations](#known-limitations)) |
+| Announcement and recovery | Eventual, provided Postgres (and, for announcement, Kafka) is reachable and a worker has capacity; no latency bound | Demonstrated with real processes, containers, and pods. **Open:** under deliberate CPU contention a worker's Kafka consumer can stop fetching after an outage; a liveness check restarts it (see [Known Limitations](#known-limitations)) |
 | Engine output | A result that violates the output contract (shape, types, non-finite values) fails the job instead of being stored | Validated by the runner. This catches contract violations, **not** statistically wrong but well-formed results from a custom engine |
 
 If two runs of the same job could produce different answers (a non-deterministic engine, or data that changed in between), whichever commits first is kept.
@@ -202,12 +202,13 @@ scripts/k8s/down.sh                     # deletes the cluster and all its data
 | `KAFKA_BOOTSTRAP_SERVERS` | `127.0.0.1:9094` | Comma-separated `host:port`; use `127.0.0.1`, not `localhost`, for a local broker |
 | `KAFKA_JOBS_TOPIC`, `KAFKA_JOBS_PARTITIONS` | `statloom.jobs`, `6` | The jobs topic (key = job id) |
 | `PUBLISH_TIMEOUT_SECONDS` | `5` | Bounds a whole publish |
-| `KAFKA_CONSUMER_DEBUG` | empty (off) | Diagnostics: librdkafka debug contexts for the worker's consumer (`cgrp`, `consumer`, `broker`, `topic`) |
+| `KAFKA_CONSUMER_DEBUG` | empty (off) | Diagnostics: librdkafka debug contexts for the worker's consumer (`cgrp`, `consumer`, `fetch`, `broker`, `topic`) |
 | `WORKER_LEASE_SECONDS`, `WORKER_HEARTBEAT_SECONDS` | `60`, `15` | Lease length and heartbeat interval |
 | `WORKER_RETRY_BASE_SECONDS`, `WORKER_RETRY_CAP_SECONDS` | `10`, `300` | Backoff for transient failures |
 | `WORKER_SHUTDOWN_GRACE_SECONDS` | `30` | Time a running job gets after `SIGTERM` (hard exit at grace + 25 s) |
 | `WORKER_QUERY_TIMEOUT_SECONDS`, `WORKER_MAX_ROWS` | `30`, `100000` | Limits on the user-database query |
 | `WORKER_HEALTH_PORT` | `8081` | `/healthz` and `/readyz` |
+| `WORKER_FETCH_STALL_SECONDS` | `120` | Liveness fails after this long without a fetch request while the group is up and a partition is assigned and unpaused (minimum 30) |
 
 Worker defaults are initial estimates, not tuned values; start-up rejects combinations that break the timing arithmetic (for example a heartbeat longer than a third of the lease). The full list is in `core/config.py`.
 
@@ -244,7 +245,7 @@ Tests run against real systems: PostgreSQL for everything stateful, a real Kafka
 | Default suite (`pytest`) | **993 passed, 38 skipped** in three consecutive runs; the 38 are the opt-in container and cluster tests, which report why they were skipped |
 | Image and Compose tests | 20 of 20 in five consecutive sessions |
 | Kubernetes tests | 18 of 18 in each of three rounds, each on a freshly created kind cluster |
-| Kubernetes tests under deliberate CPU contention | 12 of 13 (the open failure below) |
+| Kubernetes tests under deliberate CPU contention | 13 of 13 in the latest run; earlier runs hit the consumer stall below |
 | Container smoke test (`scripts/smoke.sh`) | 14 of 14 |
 
 **Failure injection.** Worker processes are killed with `SIGKILL` at each step boundary, frozen with `SIGSTOP`, and stopped at each level of the shutdown ladder. A TCP fault-injection proxy severs a real Postgres connection in the middle of a `COMMIT`. A private Kafka broker is stopped and restarted mid-test. In Compose and Kubernetes, Postgres and Kafka are taken down and restored while jobs run, and worker processes are killed mid-job from the node, not with `kubectl delete --force`, which still delivers `SIGTERM`. A test-only transition record (a trigger installed only in the tests' throwaway database) then proves that the lease expired, a different worker identity reclaimed the job under a higher attempt number, and exactly one result was stored. One variant requires recovery by a different pod.
@@ -255,7 +256,7 @@ Tests run against real systems: PostgreSQL for everything stateful, a real Kafka
 
 ## Known Limitations
 
-- **Open: recovery after a Kafka outage under CPU contention.** In one run with the node's CPUs saturated, a job submitted while Kafka was down stayed `queued` for the test's full five minutes after Kafka returned, while a worker kept re-announcing it. Nothing was claimed twice or stored wrongly; the job simply didn't run in time. The same test passed in four runs without contention. The cause is under investigation.
+- **Open: consumer stall after an outage under CPU contention.** With the node's CPUs saturated, a worker's Kafka consumer (librdkafka 2.16.0) sometimes stops sending fetch requests after a Kafka or Postgres outage, while its group membership stays healthy, so jobs on its partitions stay `queued`. Nothing is claimed twice or stored wrongly, and a restart clears it. Two mitigations are in place: the consumer re-bootstraps after 30 s instead of librdkafka's 300 s, and liveness fails when the consumer stops fetching for `WORKER_FETCH_STALL_SECONDS` (default 120) while its group is steady and it has unpaused partitions, so Kubernetes restarts it. The root cause in the client library is not identified, and the liveness check has not yet been observed catching a real stall in the cluster.
 - **Security:** no authentication, authorization, or rate limiting. Run it on a trusted network only. Secrets reach containers as environment variables.
 - **Deployment scope:** a single machine. Kubernetes runs on a one-node kind cluster; node loss, network partitions, and multi-machine behaviour are untested. Postgres and Kafka in Compose and kind are development-only (one broker, replication factor 1, plaintext).
 - **Throughput model:** one job per worker process, so a long job blocks its partition, and the partition count (default 6) caps the number of consuming workers.
